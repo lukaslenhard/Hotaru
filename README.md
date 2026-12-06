@@ -27,6 +27,7 @@ used across the desktop, the terminal and the prompt.
 | `.config/starship.toml` | Two-line Ember "pill" prompt |
 | `.config/fastfetch/` | fastfetch with a 3D CachyOS logo (`make-3d-logo.py` renders it) |
 | `.config/Code - OSS/User/settings.json` | VS Code (OSS) settings |
+| `.config/Code - OSS/ember-theme/` | Ember VS Code theme (UI + syntax), local extension |
 | `.bashrc`, `.zshrc` | Fallback shells |
 
 ### Prompt
@@ -76,6 +77,8 @@ alias dotfiles='git --git-dir=$HOME/.dotfiles --work-tree=$HOME'
 dotfiles checkout            # move conflicting files away first if it complains
 dotfiles config status.showUntrackedFiles no
 ```
+
+Install the VS Code theme with `python3 ~/.config/Code\ -\ OSS/ember-theme/install.py`.
 
 Then log out and back in, and pick **Ember** under
 *System Settings → Colours & Themes → Global Theme*.

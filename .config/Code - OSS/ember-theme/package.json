@@ -1,0 +1,23 @@
+{
+  "name": "ember-theme",
+  "displayName": "Ember",
+  "description": "Warm dark amber theme matching the Ember KDE / Alacritty setup",
+  "version": "1.0.0",
+  "publisher": "lukaslenhard",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.70.0"
+  },
+  "categories": [
+    "Themes"
+  ],
+  "contributes": {
+    "themes": [
+      {
+        "label": "Ember",
+        "uiTheme": "vs-dark",
+        "path": "./themes/ember-color-theme.json"
+      }
+    ]
+  }
+}
