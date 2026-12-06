@@ -1,0 +1,13 @@
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "local" }],
+        "Category": "",
+        "Description": "Near-black glass with sand text and amber accents, made to match the ASCII wallpaper",
+        "Id": "Ember",
+        "License": "GPL",
+        "Name": "Ember",
+        "Version": "1.0"
+    },
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "X-Plasma-MainScript": "defaults"
+}

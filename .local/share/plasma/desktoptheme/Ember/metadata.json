@@ -1,0 +1,19 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Email": "vinceliuice@hotmail.com",
+                "Name": "Vinceliuice"
+            }
+        ],
+        "Category": "",
+        "Dependencies": [],
+        "Description": "Near-black glass with amber accents (based on Layan)",
+        "EnabledByDefault": true,
+        "Id": "Ember",
+        "License": "GPL 3.0",
+        "Name": "Ember",
+        "Version": "0.1",
+        "Website": "https://github.com/vinceliuice/Layan-kde"
+    }
+}

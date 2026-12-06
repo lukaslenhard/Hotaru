@@ -1,0 +1,11 @@
+[369e0ca4-de40-4102-8b8f-f52b9f38440e]
+Description=Window settings for Alacritty
+opacityactiverule=2
+title=~ - fish
+types=1
+wmclass=alacritty Alacritty
+wmclasscomplete=true
+wmclassmatch=1
+
+[General]
+Order=369e0ca4-de40-4102-8b8f-f52b9f38440e
