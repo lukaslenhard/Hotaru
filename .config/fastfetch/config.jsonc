@@ -34,12 +34,13 @@
   "logo": {
     "type": "chafa",
     "source": "~/.cache/hotaru/logo.png",
+    "position": "top",
     "width": 34,
     "height": 17,
     "padding": {
       "top": 1,
       "left": 2,
-      "right": 3
+      "right": 0
     },
     "chafa": {
       "symbols": "block+border+space-wide-inverted",
