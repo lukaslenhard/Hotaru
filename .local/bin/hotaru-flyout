@@ -776,9 +776,15 @@ class Flyout:
         LS.set_keyboard_mode(w, LS.KeyboardMode.EXCLUSIVE)
         if target:
             LS.set_monitor(w, target)
-        LS.set_anchor(w, LS.Edge.TOP, True)
+        # drop down from the bar's edge (Hotaru Settings > Bar > Position)
+        try:
+            bar = json.loads((Path.home() / ".config/hotaru/desktop.json").read_text()).get("bar", {})
+        except (OSError, ValueError):
+            bar = {}
+        edge = LS.Edge.BOTTOM if bar.get("position") == "bottom" else LS.Edge.TOP
+        LS.set_anchor(w, edge, True)
         LS.set_anchor(w, LS.Edge.RIGHT, True)
-        LS.set_margin(w, LS.Edge.TOP, 8)
+        LS.set_margin(w, edge, 8)
         LS.set_margin(w, LS.Edge.RIGHT, 14)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.on_key)

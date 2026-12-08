@@ -77,9 +77,10 @@ hl.window_rule({
 
 -- ── Layer rules: glass on the shell surfaces ─────────────────────────────
 -- ignore_alpha keeps the blur clipped to the visible (non-transparent) parts,
--- (waybar is intentionally not here: its islands are solid/matte, see
--- ~/.config/waybar/style.css.)
+-- waybar is here for the glass bar themes (Hotaru Settings > Bar); with a solid
+-- theme ignore_alpha leaves nothing visible to blur.
 local glass_layers = {
+    { ns = "waybar",                     ignore = 0.10 },
     { ns = "rofi",                       ignore = 0.10 },
     { ns = "hotaru-flyout",              ignore = 0.10 },   -- bar flyouts (hotaru-flyout)
     { ns = "swaync-control-center",      ignore = 0.10 },

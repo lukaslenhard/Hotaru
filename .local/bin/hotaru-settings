@@ -175,6 +175,71 @@ def edid_hdr(output):
     return False
 
 
+# ── waybar themes ───────────────────────────────────────────────────────────
+WAYBAR = HOME / ".config" / "waybar"
+SWAYNC = HOME / ".config" / "swaync" / "config.json"
+ISLANDS = ("#custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, "
+           "#tray, #custom-notifications, #custom-power")
+FLAT = f"{ISLANDS} {{ background: transparent; border-color: transparent; }}\n"
+GLASS_EDGE = "border: 1px solid alpha(@text, 0.09); box-shadow: inset 0 1px alpha(@text, 0.06);"
+# name: (label, floating?, css). {edge} is the side of the bar facing the screen.
+BAR_THEMES = {
+    "islands": ("Islands (solid)", True, ""),
+    "glass-islands": ("Glass islands", True,
+                      f"{ISLANDS} {{ background: alpha(@base, 0.50); {GLASS_EDGE} }}\n"),
+    "capsule": ("Capsule (one floating bar)", True,
+                "window#waybar { background: @mantle; border: 1px solid @surface; border-radius: 14px; }\n"
+                + FLAT),
+    "glass-capsule": ("Glass capsule", True,
+                      f"window#waybar {{ background: alpha(@base, 0.50); {GLASS_EDGE} border-radius: 14px; }}\n"
+                      + FLAT),
+    "strip": ("Strip (full width, solid)", False,
+              "window#waybar { background: @mantle; border-{inner}: 1px solid @surface; }\n"
+              + FLAT.replace("border-color: transparent;", "border-color: transparent; border-radius: 8px;")),
+    "glass-strip": ("Glass strip (full width)", False,
+                    "window#waybar { background: alpha(@base, 0.55); border-{inner}: 1px solid alpha(@text, 0.08); }\n"
+                    + FLAT),
+    "minimal": ("Minimal (text only)", True, FLAT),
+}
+BAR_DEFAULT = {"theme": "islands", "position": "top", "height": 38, "gap": 8}
+
+
+def jsonc_set(text, key, value):
+    """Set a top-level `"key": value,` line in the waybar jsonc, keeping comments."""
+    import re
+    line = f'    "{key}": {json.dumps(value)},'
+    pat = re.compile(rf'^    "{re.escape(key)}":[^\n]*$', re.M)
+    if pat.search(text):
+        return pat.sub(lambda _m: line, text, count=1)
+    return re.sub(r'^(    "height":[^\n]*\n)', lambda m: m.group(1) + line + "\n", text, count=1, flags=re.M)
+
+
+def apply_bar(bar):
+    bar = {**BAR_DEFAULT, **bar}
+    label, floating, css = BAR_THEMES.get(bar["theme"], BAR_THEMES["islands"])
+    top = bar["position"] == "top"
+    gap = bar["gap"] if floating else 0
+    cfg = WAYBAR / "config.jsonc"
+    text = cfg.read_text()
+    for k, v in (("position", bar["position"]), ("height", bar["height"]),
+                 ("margin-top", gap if top else 0), ("margin-bottom", 0 if top else gap),
+                 ("margin-left", 14 if floating else 0), ("margin-right", 14 if floating else 0)):
+        text = jsonc_set(text, k, v)
+    cfg.write_text(text)
+    (WAYBAR / "theme.css").write_text(
+        f"/* {label}: written by Hotaru Settings > Bar */\n"
+        + css.replace("{inner}", "bottom" if top else "top"))
+    # notifications follow the bar's edge
+    try:
+        sw = json.loads(SWAYNC.read_text())
+        sw["positionY"] = "top" if top else "bottom"
+        SWAYNC.write_text(json.dumps(sw, indent=2) + "\n")
+        sh("swaync-client", "--reload-config")
+    except (OSError, ValueError):
+        pass
+    subprocess.run(["pkill", "-USR2", "-x", "waybar"])   # reload config + style
+
+
 # ── app-wide CSS: the settings app wears the current Hotaru palette ────────
 def palette_css(p):
     o = p.get("app_glass", 1.0)
@@ -226,6 +291,7 @@ class HotaruWindow(Adw.ApplicationWindow):
         ("appearance", "Appearance", "applications-graphics-symbolic", "page_appearance"),
         ("wallpaper", "Wallpaper", "preferences-desktop-wallpaper-symbolic", "page_wallpaper"),
         ("windows", "Windows", "preferences-system-windows-symbolic", "page_windows"),
+        ("bar", "Bar", "view-continuous-symbolic", "page_bar"),
         ("input", "Input", "input-mouse-symbolic", "page_input"),
         ("displays", "Displays", "video-display-symbolic", "page_displays"),
         ("power", "Power", "battery-good-symbolic", "page_power"),
@@ -784,6 +850,61 @@ class HotaruWindow(Adw.ApplicationWindow):
         r.connect("notify::value", on)
         return r
 
+    # ── bar ──────────────────────────────────────────────────────────────
+    def page_bar(self):
+        bar = {**BAR_DEFAULT, **self.desk.get("bar", {})}
+        page = Adw.PreferencesPage()
+
+        def update(key, value):
+            if self._loading:
+                return
+            bar[key] = value
+            self.desk["bar"] = dict(bar)
+            self.save_desk()
+            apply_bar(bar)
+            gap_row.set_sensitive(BAR_THEMES[bar["theme"]][1])
+
+        g = Adw.PreferencesGroup(title="Look", description="The bar reloads instantly.")
+        themes = list(BAR_THEMES)
+        tr = Adw.ComboRow(title="Theme", model=Gtk.StringList.new(
+            [BAR_THEMES[t][0] for t in themes]))
+        tr.set_selected(themes.index(bar["theme"]) if bar["theme"] in themes else 0)
+        tr.connect("notify::selected", lambda w, _: update("theme", themes[w.get_selected()]))
+        g.add(tr)
+        pos = ["top", "bottom"]
+        pr = Adw.ComboRow(title="Position", model=Gtk.StringList.new(["Top", "Bottom"]),
+                          subtitle="Flyouts and notifications follow the bar")
+        pr.set_selected(pos.index(bar["position"]) if bar["position"] in pos else 0)
+        pr.connect("notify::selected", lambda w, _: update("position", pos[w.get_selected()]))
+        g.add(pr)
+        hr = Adw.SpinRow.new_with_range(26, 56, 1)
+        hr.set_title("Height")
+        hr.set_value(bar["height"])
+        hr.connect("notify::value", lambda w, _: update("height", int(w.get_value())))
+        g.add(hr)
+        gap_row = Adw.SpinRow.new_with_range(0, 30, 1)
+        gap_row.set_title("Distance from the screen edge")
+        gap_row.set_subtitle("For floating themes")
+        gap_row.set_value(bar["gap"])
+        gap_row.set_sensitive(BAR_THEMES.get(bar["theme"], BAR_THEMES["islands"])[1])
+        gap_row.connect("notify::value", lambda w, _: update("gap", int(w.get_value())))
+        g.add(gap_row)
+        page.add(g)
+
+        b = Gtk.Button(label="Reset to defaults", halign=Gtk.Align.CENTER, margin_top=6,
+                       css_classes=["pill"])
+
+        def reset(*_):
+            self.desk.pop("bar", None)
+            self.save_desk()
+            apply_bar(BAR_DEFAULT)
+            self.rebuild("bar")
+        b.connect("clicked", reset)
+        gb = Adw.PreferencesGroup()
+        gb.add(b)
+        page.add(gb)
+        return page
+
     # ── input ────────────────────────────────────────────────────────────
     INPUT_KEYS = ["input.kb_layout", "input.repeat_rate", "input.repeat_delay",
                   "input.numlock_by_default", "input.sensitivity", "input.accel_profile",
@@ -1291,7 +1412,7 @@ class HotaruApp(Adw.Application):
 
 
 if __name__ == "__main__":
-    # hotaru-settings [--page appearance|wallpaper|windows|input|displays|power|terminal|shortcuts|about]
+    # hotaru-settings [--page appearance|wallpaper|windows|bar|input|displays|power|terminal|shortcuts|about]
     argv = list(sys.argv)
     app = HotaruApp()
     if "--page" in argv:
