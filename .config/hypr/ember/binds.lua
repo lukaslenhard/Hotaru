@@ -1,0 +1,82 @@
+local look = require("ember.look")
+local S    = os.getenv("HOME") .. "/.config/hypr/scripts/"
+
+local terminal = "alacritty"
+local files    = "dolphin"
+local browser  = "zen-browser"
+local launcher = "rofi -show drun"
+
+local M = "SUPER"
+local function b(keys, dsp, opts) hl.bind(keys, dsp, opts) end
+local exec = hl.dsp.exec_cmd
+
+-- ── Apps ─────────────────────────────────────────────────────────────────
+b(M .. " + Return",      exec(terminal),                         { desc = "Terminal" })
+b(M .. " + Space",       exec(launcher),                         { desc = "App launcher" })
+b(M .. " + R",           exec("rofi -show run"),                 { desc = "Run command" })
+b(M .. " + Tab",         exec("rofi -show window"),              { desc = "Window switcher" })
+b(M .. " + E",           exec(files),                            { desc = "Files" })
+b(M .. " + B",           exec(browser),                          { desc = "Browser" })
+b(M .. " + V",           exec(S .. "clipboard.sh"),              { desc = "Clipboard history" })
+b(M .. " + N",           exec("swaync-client -t -sw"),           { desc = "Notification centre" })
+b(M .. " + X",           exec("wlogout -b 5 -T 400 -B 400"),     { desc = "Power menu" })
+b(M .. " + L",           exec("loginctl lock-session"),          { desc = "Lock" })
+b(M .. " + SHIFT + C",   exec("hyprpicker -a"),                  { desc = "Colour picker" })
+b(M .. " + SHIFT + B",   exec("pkill -SIGUSR1 waybar"),          { desc = "Toggle bar" })
+b(M .. " + W",           exec(S .. "wallpaper.sh random"),       { desc = "Random wallpaper" })
+b(M .. " + SHIFT + W",   exec(S .. "wallpaper.sh pick"),         { desc = "Pick wallpaper" })
+b(M .. " + F1",          exec(S .. "keybinds.sh"),               { desc = "Show keybinds" })
+
+-- Glass: cycle blur variants live to compare them
+b(M .. " + ALT + G",         function() look.cycle_blur(1)  end, { desc = "Next blur variant" })
+b(M .. " + ALT + SHIFT + G", function() look.cycle_blur(-1) end, { desc = "Previous blur variant" })
+
+-- ── Screenshots ──────────────────────────────────────────────────────────
+b("Print",               exec("hyprshot -m region -o ~/Pictures/Screenshots"), { desc = "Screenshot region" })
+b("SHIFT + Print",       exec("hyprshot -m window -o ~/Pictures/Screenshots"), { desc = "Screenshot window" })
+b("CTRL + Print",        exec("hyprshot -m output -o ~/Pictures/Screenshots"), { desc = "Screenshot monitor" })
+b(M .. " + SHIFT + S",   exec("hyprshot -m region --clipboard-only"),         { desc = "Region to clipboard" })
+
+-- ── Windows ──────────────────────────────────────────────────────────────
+b(M .. " + Q",           hl.dsp.window.close(),                     { desc = "Close window" })
+b(M .. " + F",           hl.dsp.window.fullscreen(),                { desc = "Fullscreen" })
+b(M .. " + T",           hl.dsp.window.float({ action = "toggle" }),{ desc = "Toggle floating" })
+b(M .. " + P",           hl.dsp.window.pseudo(),                    { desc = "Pseudo-tile" })
+b(M .. " + J",           hl.dsp.layout("togglesplit"),              { desc = "Toggle split" })
+b(M .. " + C",           hl.dsp.window.center(),                    { desc = "Centre floating window" })
+b(M .. " + SHIFT + Q",   hl.dsp.exit(), { desc = "Quit Hyprland" })
+
+for key, dir in pairs({ left = "left", right = "right", up = "up", down = "down" }) do
+    b(M .. " + " .. key,             hl.dsp.focus({ direction = dir }),       { desc = "Focus " .. dir })
+    b(M .. " + SHIFT + " .. key,     hl.dsp.window.move({ direction = dir }), { desc = "Move window " .. dir })
+end
+
+-- Mouse: SUPER + drag to move / right-drag to resize
+b(M .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
+b(M .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+
+-- ── Workspaces ───────────────────────────────────────────────────────────
+for i = 1, 10 do
+    local key = i % 10
+    b(M .. " + " .. key,           hl.dsp.focus({ workspace = i }),       { desc = "Workspace " .. i })
+    b(M .. " + SHIFT + " .. key,   hl.dsp.window.move({ workspace = i }), { desc = "Move to workspace " .. i })
+end
+b(M .. " + mouse_down",  hl.dsp.focus({ workspace = "e+1" }))
+b(M .. " + mouse_up",    hl.dsp.focus({ workspace = "e-1" }))
+b(M .. " + CTRL + right", hl.dsp.focus({ workspace = "e+1" }), { desc = "Next workspace" })
+b(M .. " + CTRL + left",  hl.dsp.focus({ workspace = "e-1" }), { desc = "Previous workspace" })
+
+-- Scratchpad
+b(M .. " + S",           hl.dsp.workspace.toggle_special("scratch"),           { desc = "Scratchpad" })
+b(M .. " + ALT + S",     hl.dsp.window.move({ workspace = "special:scratch" }), { desc = "Send to scratchpad" })
+
+-- ── Media / volume ───────────────────────────────────────────────────────
+local L = { locked = true, repeating = true }
+b("XF86AudioRaiseVolume", exec("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"), L)
+b("XF86AudioLowerVolume", exec("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"),      L)
+b("XF86AudioMute",        exec("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),     { locked = true })
+b("XF86AudioMicMute",     exec("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),   { locked = true })
+b("XF86AudioNext",        exec("playerctl next"),       { locked = true })
+b("XF86AudioPrev",        exec("playerctl previous"),   { locked = true })
+b("XF86AudioPlay",        exec("playerctl play-pause"), { locked = true })
+b("XF86AudioPause",       exec("playerctl play-pause"), { locked = true })

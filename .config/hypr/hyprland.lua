@@ -1,0 +1,19 @@
+-- ╭──────────────────────────────────────────────────────────╮
+-- │  EMBER — Hyprland 0.57 (Lua config)                      │
+-- │  Warm amber on near-black, glass everywhere.             │
+-- │  Modules live in ./ember/, scripts in ./scripts/         │
+-- ╰──────────────────────────────────────────────────────────╯
+
+-- Make require("ember.x") resolve to ~/.config/hypr/ember/x.lua
+local HYPR = os.getenv("HOME") .. "/.config/hypr"
+if package and package.path then
+    package.path = HYPR .. "/?.lua;" .. package.path
+end
+
+require("ember.monitors")
+require("ember.env")
+require("ember.look")      -- decoration, glass blur, animations
+require("ember.input")
+require("ember.rules")     -- window, layer and workspace rules
+require("ember.binds")
+require("ember.autostart")

@@ -1,0 +1,121 @@
+/* ╭─ EMBER waybar ─────────────────────────────────────────╮ */
+@define-color base     #0b0a0f;
+@define-color mantle   #121117;
+@define-color surface  #1e1c24;
+@define-color text     #e6dfcb;
+@define-color subtext  #8a8372;
+@define-color ember    #d0a06a;
+@define-color gold     #e0b050;
+@define-color sand     #c3b48d;
+@define-color rose     #c08a9a;
+@define-color red      #d0685a;
+@define-color sage     #9db07a;
+
+* {
+    font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    min-height: 0;
+    border: none;
+    border-radius: 0;
+}
+
+window#waybar {
+    background: transparent;
+    color: @text;
+}
+
+tooltip {
+    background: alpha(@base, 0.85);
+    border: 1px solid alpha(@ember, 0.25);
+    border-radius: 12px;
+}
+tooltip label { color: @text; padding: 4px 2px; }
+
+/* ── islands ──────────────────────────────────────────────── */
+#custom-launcher,
+#workspaces,
+#window,
+#clock,
+#mpris,
+#sensors,
+#system,
+#tray,
+#custom-notifications,
+#custom-power {
+    background: alpha(@base, 0.55);
+    border: 1px solid alpha(@text, 0.07);
+    border-top-color: alpha(@text, 0.13);   /* light catches the top edge, like glass */
+    border-radius: 14px;
+    padding: 0 14px;
+    box-shadow: inset 0 1px alpha(@text, 0.04);
+    transition: all 200ms cubic-bezier(.16, 1, .3, 1);
+}
+
+window#waybar.empty #window { background: transparent; border-color: transparent; box-shadow: none; }
+
+/* launcher */
+#custom-launcher {
+    color: @ember;
+    font-size: 17px;
+    padding: 0 15px 0 13px;
+}
+#custom-launcher:hover { background: alpha(@ember, 0.18); }
+
+/* workspaces */
+#workspaces { padding: 0 6px; }
+#workspaces button {
+    color: @subtext;
+    padding: 0 6px;
+    margin: 6px 1px;
+    border-radius: 9px;
+    background: transparent;
+    transition: all 250ms cubic-bezier(.16, 1, .3, 1);
+}
+#workspaces button.empty  { color: alpha(@subtext, 0.5); }
+#workspaces button.active {
+    color: @base;
+    background: linear-gradient(135deg, @ember, @gold);
+    padding: 0 14px;
+}
+#workspaces button.urgent { color: @red; }
+#workspaces button:hover  { background: alpha(@ember, 0.15); color: @text; box-shadow: none; }
+
+#window { color: @sand; font-weight: 500; }
+
+/* centre */
+#clock {
+    color: @text;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+}
+#clock:hover { color: @ember; }
+
+#mpris { color: @sand; font-weight: 500; }
+#mpris.paused { color: @subtext; }
+
+/* right */
+#sensors, #system { padding: 0 6px; }
+#temperature, #pulseaudio, #bluetooth, #network { padding: 0 8px; }
+
+#temperature          { color: @sand; }
+#temperature.critical { color: @red; }
+#pulseaudio           { color: @text; }
+#pulseaudio.muted     { color: @subtext; }
+#bluetooth            { color: @ember; }
+#bluetooth.off, #bluetooth.disabled { color: @subtext; }
+#network              { color: @sage; }
+#network.disconnected { color: @red; }
+
+#tray { padding: 0 12px; }
+#tray > .needs-attention { -gtk-icon-effect: highlight; }
+
+#custom-notifications { color: @text; font-size: 15px; }
+
+#custom-power {
+    color: @red;
+    font-size: 14px;
+    padding: 0 14px 0 13px;
+}
+#custom-power:hover { background: alpha(@red, 0.2); }

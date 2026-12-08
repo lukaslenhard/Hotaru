@@ -1,0 +1,99 @@
+-- ── Window rules ─────────────────────────────────────────────────────────
+
+hl.window_rule({
+    name  = "suppress-maximize-events",
+    match = { class = ".*" },
+    suppress_event = "maximize",
+})
+
+hl.window_rule({
+    name  = "fix-xwayland-drags",
+    match = { class = "^$", title = "^$", xwayland = true, float = true, fullscreen = false, pin = false },
+    no_focus = true,
+})
+
+-- Small utility windows float, centred
+local floaters = {
+    "org.pulseaudio.pavucontrol", "pavucontrol", "blueman-manager", "nm-connection-editor",
+    "org.kde.kcalc", "org.kde.ark", "xdg-desktop-portal-gtk", "org.kde.polkit-kde-authentication-agent-1",
+    "hyprland-share-picker", "hyprpolkitagent", "kcmshell6", "org.kde.kdeconnect.app",
+}
+for _, cls in ipairs(floaters) do
+    hl.window_rule({
+        name  = "float-" .. cls,
+        match = { class = "^(" .. (cls:gsub("%.", "\\.")) .. ")$" },
+        float = true,
+        size  = "900 620",
+        center = true,
+    })
+end
+
+-- File pickers / dialogs
+hl.window_rule({
+    name   = "float-dialogs",
+    match  = { title = "^(Open File|Save File|Save As|Open Folder|Choose Files|File Upload|Select a File).*$" },
+    float  = true,
+    size   = "1100 700",
+    center = true,
+})
+
+-- Picture-in-picture
+hl.window_rule({
+    name  = "pip",
+    match = { title = "^(Picture-in-Picture|Bild-im-Bild)$" },
+    float = true,
+    pin   = true,
+    keep_aspect_ratio = true,
+    move  = "monitor_w-window_w-24 monitor_h-window_h-24",
+    size  = "640 360",
+})
+
+-- Don't let the screen sleep under fullscreen video/games
+hl.window_rule({
+    name  = "inhibit-fullscreen",
+    match = { fullscreen = true },
+    idle_inhibit = "fullscreen",
+})
+
+-- Games: no blur (saves GPU), tear-free immediate presentation is up to you
+hl.window_rule({
+    name  = "games-no-blur",
+    match = { class = "^(steam_app_.*|gamescope|cs2|.*\\.exe)$" },
+    no_blur = true,
+    no_anim = true,
+})
+
+-- ── Layer rules: glass on the shell surfaces ─────────────────────────────
+-- ignore_alpha keeps the blur clipped to the visible (non-transparent) parts,
+-- so waybar's floating islands get glass but the gaps between them don't.
+local glass_layers = {
+    { ns = "waybar",                     ignore = 0.15 },
+    { ns = "rofi",                       ignore = 0.10 },
+    { ns = "swaync-control-center",      ignore = 0.10 },
+    { ns = "swaync-notification-window", ignore = 0.10 },
+    { ns = "logout_dialog",              ignore = 0.0  },   -- wlogout
+}
+for _, l in ipairs(glass_layers) do
+    hl.layer_rule({
+        name  = "glass-" .. l.ns,
+        match = { namespace = "^" .. l.ns .. "$" },
+        blur  = true,
+        blur_popups  = true,
+        ignore_alpha = l.ignore,
+    })
+end
+
+hl.layer_rule({
+    name  = "rofi-anim",
+    match = { namespace = "^rofi$" },
+    animation = "popin 92%",
+})
+
+hl.layer_rule({
+    name  = "logout-anim",
+    match = { namespace = "^logout_dialog$" },
+    animation = "fade",
+})
+
+-- Special workspace ("scratchpad") gets a bit more breathing room
+hl.workspace_rule({ workspace = "special:scratch", gaps_out = 60 })

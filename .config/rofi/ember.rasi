@@ -1,0 +1,79 @@
+/* ╭─ EMBER rofi ─ glass via the "rofi" layer rule ───────────╮ */
+* {
+    base:      #0b0a0f;
+    glass:     #0b0a0f99;
+    raised:    #1e1c2499;
+    text:      #e6dfcb;
+    subtext:   #8a8372;
+    ember:     #d0a06a;
+    gold:      #e0b050;
+    edge:      #e6dfcb14;
+
+    font:             "Noto Sans 12";
+    background-color: transparent;
+    text-color:       @text;
+    margin: 0; padding: 0; spacing: 0;
+}
+
+window {
+    location:         center;
+    width:            640px;
+    background-color: @glass;
+    border:           1px;
+    border-color:     @edge;
+    border-radius:    22px;
+}
+
+mainbox {
+    padding:  18px;
+    spacing:  14px;
+    children: [ inputbar, message, listview, mode-switcher ];
+}
+
+inputbar {
+    padding:          12px 16px;
+    spacing:          12px;
+    background-color: @raised;
+    border:           1px;
+    border-color:     #d0a06a40;
+    border-radius:    14px;
+    children:         [ prompt, entry ];
+}
+prompt  { text-color: @ember; font: "Noto Sans Bold 12"; }
+entry   { placeholder: "search…"; placeholder-color: @subtext; cursor: text; }
+
+message { padding: 8px 12px; border-radius: 12px; background-color: @raised; }
+textbox { text-color: @subtext; }
+
+listview {
+    lines:        8;
+    columns:      1;
+    fixed-height: true;
+    scrollbar:    false;
+    spacing:      4px;
+}
+
+element {
+    padding:       9px 12px;
+    spacing:       14px;
+    border-radius: 12px;
+}
+element normal.normal, element alternate.normal { background-color: transparent; }
+element selected.normal {
+    background-color: #d0a06a26;
+    border:           1px;
+    border-color:     #d0a06a55;
+}
+element selected.normal element-text { text-color: @gold; }
+element urgent  { text-color: #d0685a; }
+element-icon { size: 26px; vertical-align: 0.5; }
+element-text { vertical-align: 0.5; highlight: bold #e0b050; }
+
+mode-switcher { spacing: 8px; }
+button {
+    padding:       7px;
+    border-radius: 10px;
+    text-color:    @subtext;
+    background-color: @raised;
+}
+button selected { text-color: @base; background-color: @ember; }

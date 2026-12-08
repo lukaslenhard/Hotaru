@@ -1,0 +1,170 @@
+// ╭─ EMBER waybar ───────────────────────────────────────────╮
+// Floating glass islands. Blur comes from the "waybar" layer rule in
+// ~/.config/hypr/ember/rules.lua, so the bar itself stays transparent.
+{
+    "layer": "top",
+    "position": "top",
+    "height": 38,
+    "margin-top": 8,
+    "margin-left": 14,
+    "margin-right": 14,
+    "spacing": 8,
+    "reload_style_on_change": true,
+
+    "modules-left":   ["custom/launcher", "hyprland/workspaces", "hyprland/window"],
+    "modules-center": ["clock", "mpris"],
+    "modules-right":  ["group/sensors", "group/system", "tray", "custom/notifications", "custom/power"],
+
+    // ── left ────────────────────────────────────────────────
+    "custom/launcher": {
+        "format": "󰣇",
+        "tooltip-format": "Apps  ·  SUPER+Space",
+        "on-click": "rofi -show drun",
+        "on-click-right": "~/.config/hypr/scripts/keybinds.sh"
+    },
+
+    "hyprland/workspaces": {
+        "format": "{icon}",
+        "format-icons": {
+            "active": "",
+            "default": "",
+            "empty": "",
+            "urgent": "󰀨"
+        },
+        "persistent-workspaces": { "DP-3": [1, 2, 3, 4, 5] },
+        "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'",
+        "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'"
+    },
+
+    "hyprland/window": {
+        "format": "{title}",
+        "max-length": 48,
+        "separate-outputs": true,
+        "rewrite": {
+            "(.*) — Zen Browser": "󰈹  $1",
+            "(.*) - Zen Browser": "󰈹  $1",
+            "(.*) — Dolphin": "  $1",
+            "~(.*)": "  ~$1"
+        }
+    },
+
+    // ── centre ──────────────────────────────────────────────
+    "clock": {
+        "format": "{:%H:%M}",
+        "format-alt": "{:%A, %d. %B  ·  %H:%M}",
+        "tooltip-format": "<tt>{calendar}</tt>",
+        "calendar": {
+            "mode": "month",
+            "weeks-pos": "left",
+            "on-scroll": 1,
+            "format": {
+                "months":   "<span color='#d0a06a'><b>{}</b></span>",
+                "days":     "<span color='#e6dfcb'>{}</span>",
+                "weeks":    "<span color='#8a8372'>W{}</span>",
+                "weekdays": "<span color='#c3b48d'><b>{}</b></span>",
+                "today":    "<span color='#0b0a0f' background='#d0a06a'><b>{}</b></span>"
+            }
+        },
+        "actions": {
+            "on-scroll-up": "shift_down",
+            "on-scroll-down": "shift_up"
+        }
+    },
+
+    "mpris": {
+        "format": "{player_icon}  {title} · {artist}",
+        "format-paused": "{status_icon}  <i>{title}</i>",
+        "max-length": 42,
+        "player-icons": { "default": "󰎆", "spotify": "", "firefox": "󰈹", "zen": "󰈹" },
+        "status-icons": { "paused": "󰏤" },
+        "on-click": "playerctl play-pause",
+        "on-scroll-up": "playerctl next",
+        "on-scroll-down": "playerctl previous"
+    },
+
+    // ── right ───────────────────────────────────────────────
+    "group/sensors": {
+        "orientation": "horizontal",
+        "modules": ["temperature#cpu", "temperature#gpu"]
+    },
+    "temperature#cpu": {
+        // k10temp Tctl, path is stable across reboots (hwmonN numbers are not)
+        "hwmon-path-abs": "/sys/devices/pci0000:00/0000:00:18.3/hwmon",
+        "input-filename": "temp1_input",
+        "critical-threshold": 85,
+        "format": " {temperatureC}°C",
+        "tooltip-format": "CPU (Tctl) {temperatureC}°C"
+    },
+    "temperature#gpu": {
+        // RX 9070 XT edge temperature
+        "hwmon-path-abs": "/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/0000:02:00.0/0000:03:00.0/hwmon",
+        "input-filename": "temp1_input",
+        "critical-threshold": 90,
+        "format": "󰢮 {temperatureC}°C",
+        "tooltip-format": "GPU (edge) {temperatureC}°C"
+    },
+
+    "group/system": {
+        "orientation": "horizontal",
+        "modules": ["pulseaudio", "bluetooth", "network"]
+    },
+    "pulseaudio": {
+        "format": "{icon} {volume}%",
+        "format-muted": "󰝟 muted",
+        "format-icons": { "headphone": "󰋋", "default": ["󰕿", "󰖀", "󰕾"] },
+        "scroll-step": 5,
+        "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+        "on-click-right": "pavucontrol"
+    },
+    "bluetooth": {
+        "format": "󰂯",
+        "format-off": "󰂲",
+        "format-disabled": "󰂲",
+        "format-connected": "󰂱 {num_connections}",
+        "tooltip-format-connected": "{device_enumerate}",
+        "tooltip-format-enumerate-connected": "{device_alias}  {device_battery_percentage}%",
+        "on-click": "kcmshell6 kcm_bluetooth"
+    },
+    "network": {
+        "format-ethernet": "󰈀",
+        "format-wifi": "{icon}",
+        "format-icons": ["󰤯", "󰤟", "󰤢", "󰤥", "󰤨"],
+        "format-disconnected": "󰤮",
+        "tooltip-format-ethernet": "{ifname}  ·  {ipaddr}\n {bandwidthDownBytes}   {bandwidthUpBytes}",
+        "tooltip-format-wifi": "{essid} ({signalStrength}%)  ·  {ipaddr}",
+        "interval": 3,
+        "on-click": "kcmshell6 kcm_networkmanagement"
+    },
+
+    "tray": {
+        "icon-size": 16,
+        "spacing": 10,
+        "show-passive-items": true
+    },
+
+    "custom/notifications": {
+        "tooltip": false,
+        "format": "{icon}",
+        "format-icons": {
+            "notification": "󰂚<span foreground='#d0685a'><sup></sup></span>",
+            "none": "󰂚",
+            "dnd-notification": "󰂛<span foreground='#d0685a'><sup></sup></span>",
+            "dnd-none": "󰂛",
+            "inhibited-notification": "󰂚<span foreground='#d0685a'><sup></sup></span>",
+            "inhibited-none": "󰂚",
+            "dnd-inhibited-notification": "󰂛<span foreground='#d0685a'><sup></sup></span>",
+            "dnd-inhibited-none": "󰂛"
+        },
+        "return-type": "json",
+        "exec": "swaync-client -swb",
+        "on-click": "swaync-client -t -sw",
+        "on-click-right": "swaync-client -d -sw",
+        "escape": true
+    },
+
+    "custom/power": {
+        "format": "⏻",
+        "tooltip-format": "Power menu  ·  SUPER+X",
+        "on-click": "wlogout -b 5 -T 400 -B 400"
+    }
+}

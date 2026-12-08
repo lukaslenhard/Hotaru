@@ -1,0 +1,18 @@
+local S = os.getenv("HOME") .. "/.config/hypr/scripts/"
+
+hl.on("hyprland.start", function()
+    -- Session plumbing: portals, polkit and apps launched via D-Bus need the env
+    hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE HYPRLAND_INSTANCE_SIGNATURE QT_QPA_PLATFORMTHEME")
+    hl.exec_cmd("systemctl --user start hyprpolkitagent")
+
+    -- Shell
+    hl.exec_cmd("awww-daemon")
+    hl.exec_cmd(S .. "wallpaper.sh restore")
+    hl.exec_cmd("waybar")
+    hl.exec_cmd("swaync")
+    hl.exec_cmd("hypridle")
+
+    -- Clipboard history (text + images)
+    hl.exec_cmd("wl-paste --type text --watch cliphist store")
+    hl.exec_cmd("wl-paste --type image --watch cliphist store")
+end)

@@ -1,0 +1,78 @@
+/* ╭─ EMBER swaync ─ glass via layer rules ──────────────────╮ */
+@define-color base    #0b0a0f;
+@define-color surface #1e1c24;
+@define-color text    #e6dfcb;
+@define-color subtext #8a8372;
+@define-color ember   #d0a06a;
+@define-color gold    #e0b050;
+@define-color red     #d0685a;
+
+* { font-family: "Noto Sans", sans-serif; font-size: 13px; }
+
+.notification-row { outline: none; background: transparent; }
+.notification-row:focus, .notification-row:hover { background: transparent; }
+
+.notification {
+    background: alpha(@base, 0.62);
+    border: 1px solid alpha(@text, 0.08);
+    border-top-color: alpha(@text, 0.14);
+    border-radius: 18px;
+    margin: 6px 8px;
+    padding: 0;
+    box-shadow: 0 8px 24px alpha(black, 0.35);
+}
+.notification.critical { border-color: alpha(@red, 0.6); }
+.notification-content { padding: 12px; }
+.notification-default-action, .notification-action {
+    background: transparent; border: none; border-radius: 18px; color: @text;
+}
+.notification-default-action:hover, .notification-action:hover { background: alpha(@ember, 0.10); }
+.notification-action { margin: 0 6px 8px; padding: 6px; background: alpha(@surface, 0.6); border-radius: 10px; }
+
+.summary   { color: @text; font-weight: 700; font-size: 14px; }
+.time      { color: @subtext; font-size: 11px; margin-right: 22px; }
+.body      { color: alpha(@text, 0.8); }
+.image     { border-radius: 12px; margin-right: 10px; }
+
+.close-button {
+    background: alpha(@red, 0.8); color: @base;
+    border-radius: 50%; min-width: 20px; min-height: 20px; margin: 8px; padding: 0;
+}
+.close-button:hover { background: @red; }
+
+/* control centre */
+.control-center {
+    background: alpha(@base, 0.55);
+    border: 1px solid alpha(@text, 0.08);
+    border-top-color: alpha(@text, 0.14);
+    border-radius: 22px;
+    padding: 6px;
+}
+.control-center-list { background: transparent; }
+.control-center .notification { margin: 6px 4px; background: alpha(@surface, 0.45); box-shadow: none; }
+
+.widget-title { margin: 10px 12px 4px; }
+.widget-title > label { color: @text; font-size: 17px; font-weight: 700; }
+.widget-title > button {
+    background: alpha(@surface, 0.7); color: @ember;
+    border: 1px solid alpha(@ember, 0.3); border-radius: 10px; padding: 4px 12px;
+}
+.widget-title > button:hover { background: alpha(@ember, 0.2); }
+
+.widget-dnd { margin: 6px 12px; }
+.widget-dnd > label { color: @subtext; }
+.widget-dnd > switch { background: alpha(@surface, 0.9); border-radius: 12px; }
+.widget-dnd > switch:checked { background: @ember; }
+.widget-dnd > switch slider { background: @text; border-radius: 10px; }
+
+.widget-mpris { margin: 6px 8px; }
+.widget-mpris-player {
+    background: alpha(@surface, 0.5); border-radius: 16px; padding: 10px;
+    border: 1px solid alpha(@text, 0.06);
+}
+.widget-mpris-title    { color: @text; font-weight: 700; }
+.widget-mpris-subtitle { color: @subtext; }
+.widget-mpris button { color: @ember; background: transparent; border-radius: 10px; }
+.widget-mpris button:hover { background: alpha(@ember, 0.15); }
+
+.blank-window { background: transparent; }
