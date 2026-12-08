@@ -79,11 +79,11 @@ hl.config({
                 refraction = 30,
                 bulb       = 30,
                 clarity    = 0.0,
-                aberration = 0.3,
+                aberration = 0.25,
                 tint       = C.rgba(C.base, 0.18),
             },
             glass = {   -- used by the "frost"/"prism" style variants
-                refraction = 24,
+                refraction = 20,
                 size       = 30,
                 roughness  = 0.35,
             },

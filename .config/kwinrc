@@ -7,7 +7,8 @@ Rows=1
 BlurDecorations=false
 BlurDocks=false
 BlurMenus=true
-BlurStrength=4
+BlurStrength=3
+Brightness=500
 Contrast=120
 NoiseStrength=0
 RefractionCornerRadius=200
@@ -16,7 +17,6 @@ RefractionMode=1
 RefractionNormalPow=22
 RefractionRGBFringing=30
 RefractionStrength=30
-Saturation=156
 WindowClasses=class1\nclass2\nclass3\nclass4\nclass5\nzen\nIcons-Only Task Manager \nAlacritty\nalacritty\n
 
 [Effect-blur]
@@ -43,6 +43,7 @@ WindowClasses=class1\nclass2\nclass3\ncrystal-dock
 [Plugins]
 better_blur_dxEnabled=true
 blurEnabled=false
+fallapartEnabled=true
 
 [Tiling][06dd21d2-4281-402a-bd5c-c4b09cdd6343][6d3f9ba4-da73-4743-b205-6a11572fa115]
 padding=4
