@@ -65,9 +65,9 @@ hl.window_rule({
 
 -- ── Layer rules: glass on the shell surfaces ─────────────────────────────
 -- ignore_alpha keeps the blur clipped to the visible (non-transparent) parts,
--- so waybar's floating islands get glass but the gaps between them don't.
+-- (waybar is intentionally not here: its islands are solid/matte, see
+-- ~/.config/waybar/style.css.)
 local glass_layers = {
-    { ns = "waybar",                     ignore = 0.15 },
     { ns = "rofi",                       ignore = 0.10 },
     { ns = "swaync-control-center",      ignore = 0.10 },
     { ns = "swaync-notification-window", ignore = 0.10 },
