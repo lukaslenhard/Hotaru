@@ -17,3 +17,6 @@ require("ember.input")
 require("ember.rules")     -- window, layer and workspace rules
 require("ember.binds")
 require("ember.autostart")
+
+-- Overrides from Hotaru Settings (generated, optional; loaded last so they win)
+pcall(require, "ember.user")

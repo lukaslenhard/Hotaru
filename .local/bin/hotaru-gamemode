@@ -12,6 +12,7 @@ import re
 import socket
 import subprocess
 import sys
+from pathlib import Path
 
 GAME = re.compile(r"^(steam_app_.*|gamescope|cs2|.*\.exe)$", re.I)   # same as rules.lua
 
@@ -21,6 +22,15 @@ def sh(*cmd):
         return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def enabled():
+    """The 'Performance mode while gaming' switch in Hotaru Settings (default on)."""
+    try:
+        return json.loads((Path.home() / ".config/hotaru/desktop.json").read_text()) \
+            .get("auto_performance", True)
+    except (OSError, ValueError):
+        return True
 
 
 def game_windows():
@@ -36,7 +46,7 @@ class Switch:
         self.games, self.saved = set(), None
 
     def update(self):
-        if self.games and self.saved is None:
+        if self.games and self.saved is None and enabled():
             current = sh("powerprofilesctl", "get") or "balanced"
             if current != "performance":
                 self.saved = current
