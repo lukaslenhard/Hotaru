@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""hotaru-fetch: full-width system greeting for Hotaru.
+
+Logo + big "HOTARU" title centred on top, system info flowing across the
+whole terminal width in columns underneath. Colours come from the current
+Hotaru palette (~/.cache/hotaru/palette.json); the info itself from fastfetch.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import unicodedata
+from pathlib import Path
+
+HOME = Path.home()
+PALETTE = HOME / ".cache/hotaru/palette.json"
+LOGO = HOME / ".cache/hotaru/logo.png"
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+# "ANSI Shadow"-style block letters: '█' is the face, everything else the shadow.
+FONT = {
+    "H": ["██╗  ██╗", "██║  ██║", "███████║", "██╔══██║", "██║  ██║", "╚═╝  ╚═╝"],
+    "O": [" ██████╗ ", "██╔═══██╗", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+    "T": ["████████╗", "╚══██╔══╝", "   ██║   ", "   ██║   ", "   ██║   ", "   ╚═╝   "],
+    "A": [" █████╗ ", "██╔══██╗", "███████║", "██╔══██║", "██║  ██║", "╚═╝  ╚═╝"],
+    "R": ["██████╗ ", "██╔══██╗", "██████╔╝", "██╔══██╗", "██║  ██║", "╚═╝  ╚═╝"],
+    "U": ["██╗   ██╗", "██║   ██║", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+}
+
+MODULES = "title:os:kernel:uptime:packages:shell:wm:terminal:display:cpu:gpu:memory:disk:localip"
+ICONS = {  # Nerd Font Material Design icons, as escapes so they survive copy/paste
+    "OS": "\U000F033D", "Kernel": "\U000F0EC0", "Uptime": "\U000F0150", "Packages": "\U000F03D6",
+    "Shell": "\U000F018D", "WM": "\U000F056E", "Terminal": "\U000F07B7", "Display": "\U000F0379",
+    "CPU": "\U000F0EE0", "GPU": "\U000F08AE", "Memory": "\U000F035B", "Disk": "\U000F02CA",
+    "Local IP": "\U000F0A5F",
+}
+SHORT = {"Window Manager": "WM"}
+
+
+def palette():
+    try:
+        return json.loads(PALETTE.read_text())
+    except (OSError, ValueError):
+        return {"base": "100d14", "surface": "2d2830", "overlay": "3b3239", "text": "eedee7",
+                "subtext": "9e8b98", "ember": "72d6d9", "gold": "8be6e9", "rose": "f0b5dd",
+                "sand": "f1b7c3", "red": "d0865a", "sage": "90b07a", "ansi": {}}
+
+
+def rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def fg(h):
+    r, g, b = rgb(h)
+    return f"\x1b[38;2;{r};{g};{b}m"
+
+
+def lerp(a, b, t):
+    ra, rb = rgb(a), rgb(b)
+    return "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(ra, rb))
+
+
+RESET, BOLD = "\x1b[0m", "\x1b[1m"
+
+
+def width(s):
+    s = ANSI.sub("", s)
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+
+
+def pad(s, w):
+    return s + " " * max(0, w - width(s))
+
+
+def title_lines(p, text="HOTARU"):
+    rows = ["".join(FONT[c][r] for c in text) for r in range(6)]
+    n = max(len(r) for r in rows)
+    shadow = fg(lerp(p["overlay"], p["subtext"], 0.35))
+    out = []
+    for r in rows:
+        line, cur = [], None
+        for i, ch in enumerate(r):
+            col = fg(lerp(p["ember"], p.get("rose", p["ember"]), i / max(1, n - 1))) if ch == "█" else shadow
+            if col != cur:
+                line.append(col)
+                cur = col
+            line.append(ch)
+        out.append("".join(line) + RESET)
+    return out
+
+
+def logo_lines(w, h):
+    if not LOGO.exists() or not shutil.which("chafa"):
+        return []
+    try:
+        raw = subprocess.run(
+            ["chafa", "--format", "symbols", "--colors", "full", "--size", f"{w}x{h}",
+             "--symbols", "block+border+space-wide-inverted", "--animate", "off",
+             "--polite", "on", str(LOGO)],
+            capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    lines = [l + RESET for l in raw.rstrip("\n").split("\n")]
+    while lines and not ANSI.sub("", lines[-1]).strip():
+        lines.pop()
+    return lines
+
+
+def info():
+    try:
+        out = subprocess.run(["fastfetch", "--logo", "none", "--pipe", "true", "-s", MODULES],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "", []
+    lines = out.strip("\n").split("\n")
+    head = lines[0] if lines and ": " not in lines[0] else ""
+    items = []
+    for l in lines:
+        if ": " not in l:
+            continue
+        k, v = l.split(": ", 1)
+        base = re.sub(r"\s*\(.*\)$|\s+\d+$", "", k)       # "Display (XG27…)" / "GPU 1" -> group
+        base = SHORT.get(base, base)
+        sub = k[len(base):].strip() if k.startswith(base) else ""
+        items.append((base, sub.strip("() "), v))
+    return head, fix_shell(items)
+
+
+def fix_shell(items):
+    """fastfetch sees this script as its parent; report the shell that started us instead."""
+    try:
+        name = Path(f"/proc/{os.getppid()}/comm").read_text().strip()
+        ver = subprocess.run([name, "--version"], capture_output=True, text=True, timeout=2).stdout
+        m = re.search(r"\d+(\.\d+)+", ver)
+        shell = f"{name} {m.group(0)}" if m else name
+    except (OSError, subprocess.SubprocessError):
+        return items
+    return [(b, s, shell if b == "Shell" else v) for b, s, v in items]
+
+
+def main():
+    p = palette()
+    cols, rows = shutil.get_terminal_size((100, 40))
+    acc, dim, txt, sub = fg(p["ember"]), fg(p["subtext"]), fg(p["text"]), fg(p["overlay"])
+    head, items = info()
+
+    # ── header: logo | big title, centred as one block ─────────────────────
+    title = title_lines(p)
+    tw = width(title[0])
+    tagline = f"{dim}蛍  your own CachyOS{RESET}"
+    who = f"{acc}{BOLD}{head}{RESET}" if head else ""
+    text_block = title + [""] + [tagline] + ([who] if who else [])
+
+    out = [""]
+    if cols >= tw + 40:
+        logo = logo_lines(30, 14)
+        lw = max((width(l) for l in logo), default=0)
+        gap = 5
+        block_w = lw + gap + tw
+        left = " " * max(0, (cols - block_w) // 2)
+        hgt = max(len(logo), len(text_block))
+        top = (hgt - len(text_block)) // 2
+        tb = [""] * top + text_block + [""] * (hgt - top - len(text_block))
+        lg = logo + [""] * (hgt - len(logo))
+        for i in range(hgt):
+            t = tb[i]
+            if t and t in (tagline, who):           # centre small lines under the title
+                t = " " * max(0, (tw - width(t)) // 2) + t
+            out.append(left + pad(lg[i], lw) + " " * gap + t)
+    elif cols >= tw + 2:
+        for l in logo_lines(30, 14):
+            out.append(" " * max(0, (cols - width(l)) // 2) + l)
+        out.append("")
+        for t in text_block:
+            out.append(" " * max(0, (cols - width(t)) // 2) + t)
+    else:
+        out.append(f"  {acc}{BOLD}Hotaru 蛍{RESET}  {dim}{head}{RESET}")
+
+    # ── divider ───────────────────────────────────────────────────────────
+    mid = " 蛍 "
+    side = max(0, cols - 4 - width(mid))
+    out += ["", "  " + sub + "─" * (side // 2) + acc + mid + sub + "─" * (side - side // 2) + RESET, ""]
+
+    # ── info grid, row-major across the full width ────────────────────────
+    margin = 4
+    cells = []
+    for base, sub_k, v in items:
+        icon = ICONS.get(base, "•")
+        cells.append((f"{acc}{icon}  {BOLD}{base}{RESET}", f"{txt}{v}{RESET}"))
+    if cells:
+        key_w = max(width(c[0]) for c in cells)
+        want = max(width(c[1]) for c in cells)
+        col_w = min(max(36, key_w + 2 + min(want, 44)), cols - 2 * margin)
+        ncol = max(1, (cols - 2 * margin + 4) // (col_w + 4))
+        col_w = (cols - 2 * margin - 4 * (ncol - 1)) // ncol
+        vw = col_w - key_w - 2
+        for r in range(0, len(cells), ncol):
+            row = []
+            for k, v in cells[r:r + ncol]:
+                plain = ANSI.sub("", v)
+                if width(plain) > vw:
+                    v = txt + plain[:max(1, vw - 1)] + "…" + RESET
+                row.append(pad(k, key_w) + "  " + pad(v, vw))
+            out.append(" " * margin + (" " * 4).join(row).rstrip())
+
+    # ── colour swatches ───────────────────────────────────────────────────
+    sw = [p.get(k) for k in ("ember", "gold", "sand", "rose", "red", "sage", "subtext", "text")]
+    dots = "  ".join(f"{fg(h)}●{RESET}" for h in sw if h)
+    out += ["", " " * max(0, (cols - (len(sw) * 3 - 2)) // 2) + dots, ""]
+    print("\n".join(out))
+
+
+if __name__ == "__main__":
+    main()
