@@ -123,7 +123,8 @@
         "format-connected": "󰂱 {num_connections}",
         "tooltip-format-connected": "{device_enumerate}",
         "tooltip-format-enumerate-connected": "{device_alias}  {device_battery_percentage}%",
-        "on-click": "kcmshell6 kcm_bluetooth"
+        "on-click": "~/.config/hypr/scripts/bluetooth-flyout.sh",
+        "on-click-right": "kcmshell6 kcm_bluetooth"
     },
     "network": {
         "format-ethernet": "󰈀",
@@ -133,7 +134,8 @@
         "tooltip-format-ethernet": "{ifname}  ·  {ipaddr}\n {bandwidthDownBytes}   {bandwidthUpBytes}",
         "tooltip-format-wifi": "{essid} ({signalStrength}%)  ·  {ipaddr}",
         "interval": 3,
-        "on-click": "kcmshell6 kcm_networkmanagement"
+        "on-click": "~/.config/hypr/scripts/network-flyout.sh",
+        "on-click-right": "kcmshell6 kcm_networkmanagement"
     },
 
     "tray": {
