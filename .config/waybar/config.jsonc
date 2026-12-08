@@ -108,7 +108,8 @@
         "format-muted": "󰝟 muted",
         "format-icons": { "headphone": "󰋋", "default": ["󰕿", "󰖀", "󰕾"] },
         "scroll-step": 5,
-        "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+        "on-click": "~/.local/bin/hotaru-flyout-open sound",
+        "on-click-middle": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
         "on-click-right": "pavucontrol"
     },
     "bluetooth": {
@@ -118,7 +119,7 @@
         "format-connected": "󰂱 {num_connections}",
         "tooltip-format-connected": "{device_enumerate}",
         "tooltip-format-enumerate-connected": "{device_alias}  {device_battery_percentage}%",
-        "on-click": "~/.config/hypr/scripts/bluetooth-flyout.sh",
+        "on-click": "~/.local/bin/hotaru-flyout-open bluetooth",
         "on-click-right": "kcmshell6 kcm_bluetooth"
     },
     "network": {
@@ -129,7 +130,7 @@
         "tooltip-format-ethernet": "{ifname}  ·  {ipaddr}\n {bandwidthDownBytes}   {bandwidthUpBytes}",
         "tooltip-format-wifi": "{essid} ({signalStrength}%)  ·  {ipaddr}",
         "interval": 3,
-        "on-click": "~/.config/hypr/scripts/network-flyout.sh",
+        "on-click": "~/.local/bin/hotaru-flyout-open network",
         "on-click-right": "kcmshell6 kcm_networkmanagement"
     },
 

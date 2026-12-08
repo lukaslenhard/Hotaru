@@ -1,0 +1,854 @@
+#!/usr/bin/env python3
+"""hotaru-flyout: the bar flyouts of Hotaru 蛍 (network, bluetooth, sound).
+
+GTK4 + gtk4-layer-shell panels that drop down under the bar, styled like the app
+launcher and coloured by the current Hotaru palette.
+
+    hotaru-flyout --daemon        stay resident (autostarted), so flyouts open instantly
+    hotaru-flyout <page>          open/close a flyout: network | bluetooth | sound
+    hotaru-flyout-open <page>     fast path used by the bar (asks the running daemon)
+
+Close with Esc or by clicking anywhere outside the panel.
+"""
+import os
+import sys
+
+# gtk4-layer-shell must be loaded before libwayland-client
+_LS = "/usr/lib/libgtk4-layer-shell.so"
+if os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):
+    os.environ["LD_PRELOAD"] = f"{_LS} {os.environ.get('LD_PRELOAD', '')}".strip()
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+import json  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import gi  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+
+HOME = Path.home()
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
+PALETTE = CACHE / "hotaru" / "palette.json"
+APP_ID = "dev.hotaru.Flyout"
+PAGES = ("network", "bluetooth", "sound")
+WIDTH = 420
+
+KOHAKU = {"base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "overlay": "26242c",
+          "text": "e6dfcb", "subtext": "8a8372", "ember": "d0a06a", "gold": "e0b050",
+          "sand": "c3b48d", "rose": "c08a9a", "red": "d0685a", "sage": "9db07a", "glass": True}
+
+
+# ── helpers ──────────────────────────────────────────────────────────────
+def run(*cmd, timeout=15):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return ""
+
+
+def ok(*cmd, timeout=20):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
+def spawn(*cmd):
+    try:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except FileNotFoundError:
+        pass
+
+
+def notify(title, body="", urgent=False):
+    spawn("notify-send", "-a", "Hotaru", *(["-u", "critical"] if urgent else []), title, body)
+
+
+def background(work, done=None):
+    """Run work() in a thread, then done(result) on the GTK thread."""
+    def t():
+        r = work()
+        if done:
+            GLib.idle_add(lambda: done(r) or False)
+    threading.Thread(target=t, daemon=True).start()
+
+
+def label(text, *classes, xalign=0.0, hexpand=False, ellipsize=True):
+    lb = Gtk.Label(label=text, xalign=xalign, hexpand=hexpand, css_classes=list(classes))
+    if ellipsize:
+        lb.set_ellipsize(3)  # Pango.EllipsizeMode.END
+    return lb
+
+
+def glyph(ch, *classes):
+    return Gtk.Label(label=ch, css_classes=["glyph", *classes])
+
+
+def hbox(*children, spacing=12, cls=None):
+    b = Gtk.Box(spacing=spacing, css_classes=[cls] if cls else [])
+    for c in children:
+        if c is not None:
+            b.append(c)
+    return b
+
+
+def vbox(*children, spacing=2, cls=None):
+    b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing,
+                css_classes=[cls] if cls else [])
+    for c in children:
+        if c is not None:
+            b.append(c)
+    return b
+
+
+def texts(title, subtitle=None, active=False):
+    return vbox(label(title, "name", *(["active"] if active else []), hexpand=True),
+                label(subtitle, "dim") if subtitle else None, spacing=0)
+
+
+def row(icon, title, subtitle=None, suffix=None, on_click=None, active=False):
+    """A list row; clickable rows are flat buttons that light up on hover."""
+    content = hbox(glyph(icon, *(["active"] if active else [])), texts(title, subtitle, active),
+                   suffix)
+    if on_click:
+        b = Gtk.Button(child=content, css_classes=["row"])
+        b.connect("clicked", lambda *_: on_click())
+        return b
+    content.add_css_class("row")
+    content.add_css_class("static")
+    return content
+
+
+def pill(text, on_click, cls="pill"):
+    b = Gtk.Button(label=text, css_classes=[cls], valign=Gtk.Align.CENTER)
+    b.connect("clicked", lambda *_: on_click())
+    return b
+
+
+def switch(active, on_toggle, sensitive=True):
+    s = Gtk.Switch(active=active, valign=Gtk.Align.CENTER, sensitive=sensitive)
+    s.connect("state-set", lambda sw, state: (on_toggle(state), False)[1])
+    return s
+
+
+def section(text):
+    return label(text, "section")
+
+
+def scrolled(child, max_h=300):
+    s = Gtk.ScrolledWindow(propagate_natural_height=True, max_content_height=max_h,
+                           hscrollbar_policy=Gtk.PolicyType.NEVER)
+    s.set_child(child)
+    return s
+
+
+# ── styling: the launcher's look, in the current palette ──────────────────
+def palette():
+    try:
+        p = json.loads(PALETTE.read_text())
+        return {**KOHAKU, **p}
+    except (FileNotFoundError, json.JSONDecodeError):
+        return dict(KOHAKU)
+
+
+def css(p):
+    def a(h, alpha):
+        r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+        return f"rgba({r},{g},{b},{alpha})"
+    glass = p.get("glass", True)
+    panel_bg = a(p["base"], 0.60) if glass else f"#{p['mantle']}"
+    raised = a(p["surface"], 0.60) if glass else f"#{p['surface']}"
+    edge = a(p["text"], 0.08) if glass else f"#{p['surface']}"
+    return f"""
+    * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; }}
+    window.flyout, window.catcher {{ background: transparent; }}
+    .panel {{ background: {panel_bg}; border: 1px solid {edge}; border-radius: 22px;
+              padding: 18px; color: #{p['text']}; font-size: 12pt; }}
+    .title {{ font-weight: 700; font-size: 13pt; color: #{p['ember']}; }}
+    .title-glyph {{ font-size: 15pt; color: #{p['ember']}; }}
+    .section {{ color: #{p['subtext']}; font-size: 9.5pt; font-weight: 700;
+                margin: 6px 4px 0 4px; }}
+    .card {{ background: {raised}; border: 1px solid {a(p['ember'], 0.25)};
+             border-radius: 14px; padding: 10px 12px; }}
+    .glyph {{ font-family: "MesloLGM Nerd Font Propo"; font-size: 14pt; min-width: 24px;
+              color: #{p['text']}; }}
+    .glyph.active, .name.active {{ color: #{p['gold']}; }}
+    .name {{ font-size: 11.5pt; }}
+    .dim  {{ color: #{p['subtext']}; font-size: 9.5pt; }}
+    .pct  {{ color: #{p['subtext']}; font-size: 10pt; min-width: 40px; }}
+    button.row {{ background: transparent; border: 1px solid transparent; border-radius: 12px;
+                  padding: 7px 10px; box-shadow: none; color: #{p['text']}; }}
+    button.row:hover {{ background: {a(p['ember'], 0.15)}; border-color: {a(p['ember'], 0.33)}; }}
+    .row.static {{ padding: 7px 10px; }}
+    button.pill, button.icon {{ background: {raised}; border: 1px solid {edge}; border-radius: 10px;
+                  color: #{p['text']}; padding: 4px 12px; box-shadow: none; font-size: 10pt; }}
+    button.icon {{ padding: 2px 8px; font-family: "MesloLGM Nerd Font Propo"; font-size: 13pt; }}
+    button.pill:hover, button.icon:hover {{ background: {a(p['ember'], 0.25)}; }}
+    button.icon.off {{ color: #{p['red']}; }}
+    button.footer {{ background: {raised}; border: 1px solid {edge}; border-radius: 14px;
+                     color: #{p['text']}; padding: 8px; box-shadow: none; }}
+    button.footer:hover {{ background: {a(p['ember'], 0.15)}; border-color: {a(p['ember'], 0.33)}; }}
+    switch {{ background: #{p['surface']}; border: 1px solid {edge}; border-radius: 14px;
+              min-width: 44px; min-height: 24px; }}
+    switch:checked {{ background: #{p['ember']}; }}
+    switch slider {{ background: #{p['text']}; border-radius: 50%; min-width: 20px;
+                     min-height: 20px; margin: 2px; border: none; box-shadow: none; }}
+    switch:checked slider {{ background: #{p['base']}; }}
+    switch:disabled {{ opacity: 0.4; }}
+    scale {{ padding: 6px 0; }}
+    scale trough {{ background: #{p['surface']}; min-height: 6px; border-radius: 3px; border: none; }}
+    scale highlight {{ background: #{p['ember']}; border-radius: 3px; }}
+    scale slider {{ background: #{p['gold']}; min-width: 16px; min-height: 16px; margin: -5px 0;
+                    border-radius: 50%; border: none; box-shadow: none; }}
+    entry {{ background: #{p['surface']}; color: #{p['text']}; border-radius: 10px;
+             border: 1px solid {a(p['ember'], 0.25)}; padding: 4px 10px; }}
+    scrolledwindow, viewport {{ background: transparent; }}
+    """
+
+
+# ── pages ────────────────────────────────────────────────────────────────
+class Page:
+    title = ""
+    icon = ""
+
+    def __init__(self, fly):
+        self.fly = fly
+        self.body = vbox(spacing=8)
+        self.header_suffix = None
+        self.build()
+
+    def rebuild(self):
+        while (c := self.body.get_first_child()) is not None:
+            self.body.remove(c)
+        self.build()
+
+    def build(self):
+        raise NotImplementedError
+
+    def close(self):
+        pass
+
+
+class SoundPage(Page):
+    title, icon = "Sound", "󰕾"
+
+    def __init__(self, fly):
+        self.state = {}
+        self.scales = {}       # key -> (scale, pct label)
+        self.mutes = {}        # key -> icon button
+        self.last_user = 0.0
+        self.sub = None
+        self.header_switch = None
+        super().__init__(fly)
+        self.subscribe()
+
+    # data
+    @staticmethod
+    def vol(obj):
+        ch = [int(v["value_percent"].rstrip("%")) for v in obj.get("volume", {}).values()]
+        return round(sum(ch) / len(ch)) if ch else 0
+
+    def load(self):
+        j = lambda *c: json.loads(run("pactl", "-f", "json", *c) or "[]")
+        sinks = j("list", "sinks")
+        sources = [s for s in j("list", "sources") if not s["name"].endswith(".monitor")]
+        inputs = [i for i in j("list", "sink-inputs")
+                  if i.get("properties", {}).get("media.role") != "event"]
+        return {"sinks": sinks, "sources": sources, "inputs": inputs,
+                "sink": run("pactl", "get-default-sink").strip(),
+                "source": run("pactl", "get-default-source").strip()}
+
+    def shape(self, st):
+        return (tuple(s["name"] for s in st["sinks"]), tuple(s["name"] for s in st["sources"]),
+                tuple(i["index"] for i in st["inputs"]), st["sink"], st["source"])
+
+    # ui
+    def build(self):
+        st = self.state = self.load()
+        self.scales.clear()
+        self.mutes.clear()
+        sink = next((s for s in st["sinks"] if s["name"] == st["sink"]), None)
+        source = next((s for s in st["sources"] if s["name"] == st["source"]), None)
+
+        # header switch = sound on/off (mute of the output)
+        if self.header_switch is None:
+            self.header_switch = switch(bool(sink and not sink["mute"]), self.set_output_on)
+            self.header_suffix = self.header_switch
+        elif sink:
+            self.header_switch.set_active(not sink["mute"])
+
+        if sink:
+            self.body.append(section("OUTPUT"))
+            self.body.append(self.volume_card("sink", sink, "set-sink-volume", "set-sink-mute",
+                                              "󰕾", "󰖁"))
+            devs = vbox()
+            for s in st["sinks"]:
+                cur = s["name"] == st["sink"]
+                devs.append(row(self.sink_icon(s), s["description"],
+                                "in use" if cur else None,
+                                glyph("󰄬", "active") if cur else None,
+                                on_click=(lambda n=s["name"]: self.set_default("sink", n)),
+                                active=cur))
+            self.body.append(devs)
+
+        if source:
+            self.body.append(section("MICROPHONE"))
+            self.body.append(self.volume_card("source", source, "set-source-volume",
+                                              "set-source-mute", "󰍬", "󰍭"))
+            if len(st["sources"]) > 1:
+                devs = vbox()
+                for s in st["sources"]:
+                    cur = s["name"] == st["source"]
+                    devs.append(row("󰍬", s["description"], None,
+                                    glyph("󰄬", "active") if cur else None,
+                                    on_click=(lambda n=s["name"]: self.set_default("source", n)),
+                                    active=cur))
+                self.body.append(devs)
+
+        if st["inputs"]:
+            self.body.append(section("APPS"))
+            apps = vbox(spacing=6)
+            for i in st["inputs"]:
+                pr = i.get("properties", {})
+                name = pr.get("application.name") or pr.get("application.process.binary") or "App"
+                media = pr.get("media.name", "")
+                key = f"input:{i['index']}"
+                sc, pct = self.scale(key, self.vol(i),
+                                     lambda v, idx=i["index"]: self.set_vol("set-sink-input-volume",
+                                                                            str(idx), v))
+                mute = self.mute_button(key, i["mute"], "󰕾", "󰖁",
+                                        lambda idx=i["index"]: self.toggle_mute(
+                                            "set-sink-input-mute", str(idx)))
+                card = vbox(texts(name, media if media and media != name else None),
+                            hbox(mute, sc, pct, spacing=8), spacing=2, cls="card")
+                apps.append(card)
+            self.body.append(scrolled(apps, 260))
+
+    def sink_icon(self, s):
+        n = (s["name"] + " " + str(s.get("active_port", ""))).lower()
+        if "hdmi" in n or "displayport" in n:
+            return "󰍹"
+        if any(k in n for k in ("headset", "headphone", "arctis", "nova", "buds")):
+            return "󰋋"
+        return "󰓃"
+
+    def scale(self, key, value, on_change):
+        sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        sc.set_hexpand(True)
+        sc.set_draw_value(False)
+        sc.set_value(min(value, 100))
+        pct = label(f"{value}%", "pct", xalign=1.0, ellipsize=False)
+
+        def changed(s):
+            v = int(s.get_value())
+            pct.set_label(f"{v}%")
+            self.last_user = time.monotonic()
+            on_change(v)
+        sc.connect("value-changed", changed)
+        self.scales[key] = (sc, pct)
+        return sc, pct
+
+    def mute_button(self, key, muted, on_icon, off_icon, on_click):
+        b = Gtk.Button(label=off_icon if muted else on_icon,
+                       css_classes=["icon"] + (["off"] if muted else []),
+                       valign=Gtk.Align.CENTER, tooltip_text="Mute")
+        b.connect("clicked", lambda *_: on_click())
+        b.icons = (on_icon, off_icon)
+        self.mutes[key] = b
+        return b
+
+    def volume_card(self, kind, dev, vol_cmd, mute_cmd, on_icon, off_icon):
+        key = f"{kind}:{dev['name']}"
+        sc, pct = self.scale(key, self.vol(dev),
+                             lambda v, n=dev["name"]: self.set_vol(vol_cmd, n, v))
+        mute = self.mute_button(key, dev["mute"], on_icon, off_icon,
+                                lambda n=dev["name"]: self.toggle_mute(mute_cmd, n))
+        return vbox(label(dev["description"], "dim"), hbox(mute, sc, pct, spacing=8),
+                    spacing=4, cls="card")
+
+    # actions
+    def set_vol(self, cmd, target, v):
+        spawn("pactl", cmd, target, f"{v}%")
+
+    def toggle_mute(self, cmd, target):
+        spawn("pactl", cmd, target, "toggle")
+
+    def set_output_on(self, on):
+        if self.state.get("sink"):
+            spawn("pactl", "set-sink-mute", self.state["sink"], "0" if on else "1")
+
+    def set_default(self, kind, name):
+        def work():
+            ok("pactl", f"set-default-{kind}", name)
+            if kind == "sink":   # move what's playing to the new output
+                for i in json.loads(run("pactl", "-f", "json", "list", "sink-inputs") or "[]"):
+                    ok("pactl", "move-sink-input", str(i["index"]), name)
+        background(work, lambda _: self.refresh())
+
+    # live updates from PipeWire
+    def subscribe(self):
+        try:
+            self.sub = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, text=True)
+        except FileNotFoundError:
+            return
+        self._pending = False
+
+        def reader(proc):
+            for line in proc.stdout:
+                if any(k in line for k in ("sink", "source", "server")):
+                    GLib.idle_add(self.schedule)
+        threading.Thread(target=reader, args=(self.sub,), daemon=True).start()
+
+    def schedule(self):
+        if not self._pending:
+            self._pending = True
+            GLib.timeout_add(150, self.refresh)
+        return False
+
+    def refresh(self):
+        self._pending = False
+        if self.fly.page is not self:
+            return False
+        st = self.load()
+        if self.shape(st) != self.shape(self.state):
+            self.rebuild()
+            return False
+        self.state = st
+        busy = time.monotonic() - self.last_user < 0.6
+        for kind, items, keyf in (("sink", st["sinks"], lambda s: s["name"]),
+                                  ("source", st["sources"], lambda s: s["name"]),
+                                  ("input", st["inputs"], lambda i: i["index"])):
+            for it in items:
+                key = f"{kind}:{keyf(it)}"
+                if key in self.scales and not busy:
+                    sc, pct = self.scales[key]
+                    v = self.vol(it)
+                    if int(sc.get_value()) != min(v, 100):
+                        sc.set_value(min(v, 100))
+                    pct.set_label(f"{v}%")
+                if key in self.mutes:
+                    b = self.mutes[key]
+                    b.set_label(b.icons[1] if it["mute"] else b.icons[0])
+                    (b.add_css_class if it["mute"] else b.remove_css_class)("off")
+        sink = next((s for s in st["sinks"] if s["name"] == st["sink"]), None)
+        if sink and self.header_switch is not None:
+            if self.header_switch.get_active() == bool(sink["mute"]):
+                self.header_switch.set_active(not sink["mute"])
+        return False
+
+    def close(self):
+        if self.sub:
+            self.sub.terminate()
+            self.sub = None
+
+    footer = ("Sound settings", ("pavucontrol",))
+
+
+class BluetoothPage(Page):
+    title, icon = "Bluetooth", "󰂯"
+    footer = ("Bluetooth settings", ("kcmshell6", "kcm_bluetooth"))
+
+    def __init__(self, fly):
+        self.busy = set()
+        self.found = None       # list of (mac, name, icon) after a scan
+        self.scanning = False
+        self.header_switch = None
+        super().__init__(fly)
+
+    @staticmethod
+    def icon_for(kind):
+        return {"audio-headset": "󰋋", "audio-headphones": "󰋋", "audio-card": "󰓃",
+                "input-mouse": "󰍽", "input-keyboard": "󰌌", "input-gaming": "󰊴",
+                "phone": "󰏲", "computer": "󰟀"}.get(kind, "󰂯")
+
+    def load(self):
+        show = run("bluetoothctl", "show")
+        powered = "Powered: yes" in show
+        alias = re.search(r"Alias: (.*)", show)
+        devs = []
+        for line in run("bluetoothctl", "devices", "Paired").splitlines():
+            parts = line.split(" ", 2)
+            if len(parts) < 3:
+                continue
+            mac, name = parts[1], parts[2]
+            info = run("bluetoothctl", "info", mac)
+            icon = re.search(r"Icon: (\S+)", info)
+            bat = re.search(r"Battery Percentage: \S+ \((\d+)\)", info)
+            devs.append({"mac": mac, "name": name, "connected": "Connected: yes" in info,
+                         "icon": self.icon_for(icon.group(1) if icon else ""),
+                         "battery": bat.group(1) if bat else None})
+        return powered, (alias.group(1) if alias else ""), devs
+
+    def build(self):
+        powered, alias, devs = self.load()
+        if self.header_switch is None:
+            self.header_switch = switch(powered, self.set_power)
+            self.header_suffix = self.header_switch
+        else:
+            self.header_switch.set_active(powered)
+        if not powered:
+            self.body.append(row("󰂲", "Bluetooth is off", "Turn it on with the switch above"))
+            return
+        n = sum(d["connected"] for d in devs)
+        self.body.append(label(f"{alias} · {n} connected" if alias else f"{n} connected", "dim"))
+        self.body.append(section("DEVICES"))
+        lst = vbox()
+        if not devs:
+            lst.append(row("󰂯", "No paired devices", "Scan to add one"))
+        for d in devs:
+            if d["mac"] in self.busy:
+                suffix = Gtk.Spinner(spinning=True)
+            elif d["connected"]:
+                suffix = pill("Disconnect", lambda m=d["mac"]: self.act("disconnect", m))
+            else:
+                suffix = pill("Connect", lambda m=d["mac"]: self.act("connect", m))
+            sub = ("connected" + (f" · {d['battery']}%" if d["battery"] else "")
+                   if d["connected"] else "paired")
+            lst.append(row(d["icon"], d["name"], sub, suffix, active=d["connected"]))
+        self.body.append(lst)
+
+        if self.scanning:
+            self.body.append(row("󰑐", "Scanning…", "Put your device in pairing mode",
+                                 Gtk.Spinner(spinning=True)))
+        elif self.found is not None:
+            self.body.append(section("NEARBY"))
+            near = vbox()
+            if not self.found:
+                near.append(row("󰂲", "Nothing found", "Is the device in pairing mode?"))
+            for mac, name, icon in self.found:
+                suffix = (Gtk.Spinner(spinning=True) if mac in self.busy
+                          else pill("Pair", lambda m=mac: self.pair(m)))
+                near.append(row(icon, name, mac, suffix))
+            self.body.append(near)
+            self.body.append(row("󰑐", "Scan again", None, None, on_click=self.scan))
+        else:
+            self.body.append(row("󰑐", "Scan for devices", None, None, on_click=self.scan))
+
+    def set_power(self, on):
+        background(lambda: ok("bluetoothctl", "power", "on" if on else "off"),
+                   lambda _: self.rebuild())
+
+    def act(self, what, mac):
+        self.busy.add(mac)
+        self.rebuild()
+
+        def done(success):
+            self.busy.discard(mac)
+            if not success and what == "connect":
+                notify("Could not connect", "Is the device on and in range?", urgent=True)
+            self.rebuild()
+        background(lambda: ok("bluetoothctl", "--timeout", "15", what, mac), done)
+
+    def scan(self):
+        self.scanning = True
+        self.rebuild()
+
+        def work():
+            ok("bluetoothctl", "--timeout", "8", "scan", "on", timeout=15)
+            paired = run("bluetoothctl", "devices", "Paired")
+            found = []
+            for line in run("bluetoothctl", "devices").splitlines():
+                parts = line.split(" ", 2)
+                if len(parts) < 3 or parts[1] in paired or parts[2] == parts[1].replace(":", "-"):
+                    continue
+                icon = re.search(r"Icon: (\S+)", run("bluetoothctl", "info", parts[1]))
+                found.append((parts[1], parts[2], self.icon_for(icon.group(1) if icon else "")))
+            return found
+
+        def done(found):
+            self.scanning, self.found = False, found
+            self.rebuild()
+        background(work, done)
+
+    def pair(self, mac):
+        self.busy.add(mac)
+        self.rebuild()
+
+        def work():
+            if not ok("bluetoothctl", "--timeout", "25", "pair", mac, timeout=30):
+                return False
+            ok("bluetoothctl", "trust", mac)
+            ok("bluetoothctl", "--timeout", "15", "connect", mac)
+            return True
+
+        def done(success):
+            self.busy.discard(mac)
+            if success:
+                self.found = [f for f in (self.found or []) if f[0] != mac]
+            else:
+                notify("Pairing failed", mac, urgent=True)
+            self.rebuild()
+        background(work, done)
+
+
+class NetworkPage(Page):
+    title, icon = "Network", "󰈀"
+    footer = ("Network settings", ("kcmshell6", "kcm_networkmanagement"))
+
+    def __init__(self, fly):
+        self.password_for = None
+        self.busy = set()
+        super().__init__(fly)
+
+    @staticmethod
+    def split(line):
+        line = line.replace("\\:", "\x01")
+        return [f.replace("\x01", ":") for f in line.split(":")]
+
+    @staticmethod
+    def wifi_icon(sig):
+        return "󰤨" if sig >= 80 else "󰤥" if sig >= 60 else "󰤢" if sig >= 40 else "󰤟" if sig >= 20 else "󰤯"
+
+    def build(self):
+        devices = [self.split(l) for l in run("nmcli", "-t", "-f", "DEVICE,TYPE,STATE",
+                                               "device").splitlines()]
+        # wired
+        wired = [d for d in devices if len(d) >= 3 and d[1] == "ethernet"]
+        if wired:
+            self.body.append(section("WIRED"))
+            for dev, _, state in wired:
+                up = state == "connected"
+                sub = state
+                if up:
+                    ip = run("nmcli", "-g", "IP4.ADDRESS", "device", "show", dev).splitlines()
+                    try:
+                        sp = int(Path(f"/sys/class/net/{dev}/speed").read_text())
+                        speed = f"{sp // 1000} Gb/s" if sp >= 1000 else f"{sp} Mb/s"
+                    except (OSError, ValueError):
+                        speed = ""
+                    sub = " · ".join(x for x in ((ip[0].split("/")[0] if ip else ""), speed) if x)
+                suffix = (Gtk.Spinner(spinning=True) if dev in self.busy else
+                          switch(up, lambda on, d=dev: self.dev_toggle(d, on)))
+                self.body.append(hbox(glyph("󰈀" if up else "󰈂", *(["active"] if up else [])),
+                                      texts(f"Ethernet · {dev}", sub, up), suffix, cls="card"))
+
+        # wi-fi
+        hw, radio = (run("nmcli", "-t", "-f", "WIFI-HW,WIFI", "radio").strip().split(":") + ["", ""])[:2]
+        self.body.append(section("WI-FI"))
+        has_hw = hw == "enabled"
+        wifi_on = has_hw and radio == "enabled"
+        self.body.append(hbox(glyph("󰤨" if wifi_on else "󰤮"),
+                              texts("Wi-Fi", None if has_hw else "No Wi-Fi adapter found"),
+                              switch(wifi_on, self.wifi_toggle, sensitive=has_hw), cls="card"))
+        if wifi_on:
+            saved = set(run("nmcli", "-t", "-f", "NAME", "connection", "show").splitlines())
+            seen, nets = set(), vbox()
+            rows = [self.split(l) for l in run("nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY",
+                                                "device", "wifi", "list").splitlines()]
+            rows.sort(key=lambda r: -int(r[2]) if len(r) > 2 and r[2].isdigit() else 0)
+            for r in rows:
+                if len(r) < 4 or not r[1] or r[1] in seen:
+                    continue
+                seen.add(r[1])
+                inuse, ssid, sig, sec = r[0] == "*", r[1], int(r[2] or 0), r[3]
+                locked = bool(sec and sec != "--")
+                sub = ("connected · " if inuse else "saved · " if ssid in saved else "") + f"{sig}%"
+                if ssid in self.busy:
+                    suffix = Gtk.Spinner(spinning=True)
+                elif inuse:
+                    suffix = pill("Disconnect", lambda s=ssid: self.wifi_down(s))
+                else:
+                    suffix = glyph("󰌾", "dim") if locked else None
+                nets.append(row(self.wifi_icon(sig), ssid, sub, suffix, active=inuse,
+                                on_click=None if inuse else
+                                (lambda s=ssid, l=locked, sv=ssid in saved:
+                                 self.wifi_pick(s, l, sv))))
+                if self.password_for == ssid:
+                    nets.append(self.password_box(ssid))
+            if not seen:
+                nets.append(row("󰤯", "No networks found"))
+            self.body.append(scrolled(nets, 280))
+
+        # vpn
+        vpns = [self.split(l) for l in run("nmcli", "-t", "-f", "NAME,TYPE,ACTIVE",
+                                            "connection", "show").splitlines()]
+        vpns = [v for v in vpns if len(v) >= 3 and v[1] in ("vpn", "wireguard")]
+        if vpns:
+            self.body.append(section("VPN"))
+            for name, _, act in vpns:
+                on = act == "yes"
+                self.body.append(hbox(glyph("󰦝" if on else "󰦞", *(["active"] if on else [])),
+                                      texts(name, "connected" if on else None, on),
+                                      switch(on, lambda s, n=name: self.con_toggle(n, s)),
+                                      cls="card"))
+
+    def password_box(self, ssid):
+        entry = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True,
+                                  placeholder_text=f"Password for {ssid}")
+        go = pill("Connect", lambda: self.wifi_connect(ssid, entry.get_text()))
+        entry.connect("activate", lambda e: self.wifi_connect(ssid, e.get_text()))
+        GLib.idle_add(lambda: entry.grab_focus() and False)
+        return hbox(entry, go, spacing=8, cls="card")
+
+    def bg_then_rebuild(self, key, work, fail_title=None):
+        self.busy.add(key)
+        self.rebuild()
+
+        def done(success):
+            self.busy.discard(key)
+            if not success and fail_title:
+                notify(fail_title, key, urgent=True)
+            self.rebuild()
+        background(work, done)
+
+    def dev_toggle(self, dev, on):
+        self.bg_then_rebuild(dev, lambda: ok("nmcli", "device", "connect" if on else "disconnect", dev))
+
+    def wifi_toggle(self, on):
+        background(lambda: ok("nmcli", "radio", "wifi", "on" if on else "off"),
+                   lambda _: self.rebuild())
+
+    def wifi_pick(self, ssid, locked, saved):
+        if saved or not locked:
+            self.password_for = None
+            self.bg_then_rebuild(ssid, lambda: ok("nmcli", "connection", "up", "id", ssid, timeout=40)
+                                 if saved else ok("nmcli", "device", "wifi", "connect", ssid,
+                                                  timeout=40), "Could not connect")
+        else:
+            self.password_for = None if self.password_for == ssid else ssid
+            self.rebuild()
+
+    def wifi_connect(self, ssid, pw):
+        if not pw:
+            return
+        self.password_for = None
+        self.bg_then_rebuild(ssid, lambda: ok("nmcli", "device", "wifi", "connect", ssid,
+                                              "password", pw, timeout=40),
+                             "Could not connect (wrong password?)")
+
+    def wifi_down(self, ssid):
+        self.bg_then_rebuild(ssid, lambda: ok("nmcli", "connection", "down", "id", ssid))
+
+    def con_toggle(self, name, on):
+        self.bg_then_rebuild(name, lambda: ok("nmcli", "connection", "up" if on else "down",
+                                              "id", name, timeout=40), "VPN failed")
+
+
+PAGE_CLASSES = {"network": NetworkPage, "bluetooth": BluetoothPage, "sound": SoundPage}
+
+
+# ── the flyout window + click-outside catchers ───────────────────────────
+class Flyout:
+    def __init__(self, app, name):
+        self.app, self.name = app, name
+        display = Gdk.Display.get_default()
+        monitors = [display.get_monitors().get_item(i)
+                    for i in range(display.get_monitors().get_n_items())]
+        target = self.focused_monitor(monitors)
+
+        # transparent full-screen catchers: a click anywhere outside closes the flyout
+        self.catchers = []
+        for m in monitors:
+            c = Gtk.Window(application=app, css_classes=["catcher"], decorated=False)
+            LS.init_for_window(c)
+            LS.set_layer(c, LS.Layer.TOP)
+            LS.set_namespace(c, "hotaru-flyout-catcher")
+            LS.set_monitor(c, m)
+            LS.set_exclusive_zone(c, -1)
+            for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+                LS.set_anchor(c, e, True)
+            click = Gtk.GestureClick(button=0)
+            click.connect("pressed", lambda *_: self.app.close())
+            c.add_controller(click)
+            c.set_child(Gtk.Box(hexpand=True, vexpand=True))
+            c.present()
+            self.catchers.append(c)
+
+        # the panel
+        w = self.win = Gtk.Window(application=app, css_classes=["flyout"], decorated=False)
+        LS.init_for_window(w)
+        LS.set_layer(w, LS.Layer.OVERLAY)
+        LS.set_namespace(w, "hotaru-flyout")
+        LS.set_keyboard_mode(w, LS.KeyboardMode.EXCLUSIVE)
+        if target:
+            LS.set_monitor(w, target)
+        LS.set_anchor(w, LS.Edge.TOP, True)
+        LS.set_anchor(w, LS.Edge.RIGHT, True)
+        LS.set_margin(w, LS.Edge.TOP, 8)
+        LS.set_margin(w, LS.Edge.RIGHT, 14)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_key)
+        w.add_controller(keys)
+
+        self.page = PAGE_CLASSES[name](self)
+        title = hbox(glyph(self.page.icon, "title-glyph"),
+                     label(self.page.title, "title", hexpand=True), self.page.header_suffix,
+                     spacing=10)
+        text, cmd = self.page.footer
+        foot = Gtk.Button(label=f"󰒓  {text}", css_classes=["footer"])
+        foot.connect("clicked", lambda *_: (spawn(*cmd), self.app.close()))
+        panel = vbox(title, self.page.body, foot, spacing=12, cls="panel")
+        panel.set_size_request(WIDTH, -1)
+        w.set_child(panel)
+        w.present()
+
+    @staticmethod
+    def focused_monitor(monitors):
+        try:
+            mons = json.loads(run("hyprctl", "monitors", "-j", timeout=3))
+            name = next(m["name"] for m in mons if m.get("focused"))
+            return next((m for m in monitors if m.get_connector() == name), None)
+        except (StopIteration, json.JSONDecodeError):
+            return None
+
+    def on_key(self, _ctl, keyval, _code, _state):
+        if keyval == Gdk.KEY_Escape:
+            self.app.close()
+            return True
+        return False
+
+    def destroy(self):
+        self.page.close()
+        self.win.destroy()
+        for c in self.catchers:
+            c.destroy()
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.fly = None
+        self.provider = Gtk.CssProvider()
+        self.daemon = False
+        act = Gio.SimpleAction.new("open", GLib.VariantType.new("s"))
+        act.connect("activate", lambda _a, v: self.toggle(v.get_string()))
+        self.add_action(act)
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.provider,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.hold()   # stay resident: next open is instant
+
+    def do_command_line(self, cmd):
+        args = cmd.get_arguments()[1:]
+        if args and args[0] in PAGES:
+            self.toggle(args[0])
+        return 0
+
+    def toggle(self, name):
+        if name not in PAGES:
+            return
+        same = self.fly is not None and self.fly.name == name
+        self.close()
+        if not same:
+            self.provider.load_from_string(css(palette()))
+            self.fly = Flyout(self, name)
+
+    def close(self):
+        if self.fly is not None:
+            fly, self.fly = self.fly, None
+            fly.destroy()
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))

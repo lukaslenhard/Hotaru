@@ -70,6 +70,7 @@ hl.window_rule({
 -- ~/.config/waybar/style.css.)
 local glass_layers = {
     { ns = "rofi",                       ignore = 0.10 },
+    { ns = "hotaru-flyout",              ignore = 0.10 },   -- bar flyouts (hotaru-flyout)
     { ns = "swaync-control-center",      ignore = 0.10 },
     { ns = "swaync-notification-window", ignore = 0.10 },
     { ns = "logout_dialog",              ignore = 0.0  },   -- wlogout
@@ -83,6 +84,18 @@ for _, l in ipairs(glass_layers) do
         ignore_alpha = l.ignore,
     })
 end
+
+hl.layer_rule({
+    name  = "flyout-anim",
+    match = { namespace = "^hotaru-flyout$" },
+    animation = "popin 92%",
+})
+
+hl.layer_rule({
+    name  = "flyout-catcher-no-anim",
+    match = { namespace = "^hotaru-flyout-catcher$" },
+    no_anim = true,
+})
 
 hl.layer_rule({
     name  = "rofi-anim",

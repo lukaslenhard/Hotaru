@@ -10,6 +10,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd(S .. "wallpaper.sh restore")
     hl.exec_cmd("waybar")
     hl.exec_cmd("swaync")
+    hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-flyout --daemon")   -- bar flyouts
     hl.exec_cmd("hypridle")
 
     -- Clipboard history (text + images)
