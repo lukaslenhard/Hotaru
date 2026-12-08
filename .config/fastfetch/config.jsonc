@@ -3,7 +3,7 @@
   "modules": [
     "title",
     "separator",
-    { "type": "os", "key": "OS", "format": "Hotaru 蛍 · {pretty-name} {arch}" },
+    { "type": "os", "key": "OS", "format": "Hotaru {arch}" },
     "host",
     "kernel",
     "uptime",
@@ -33,9 +33,9 @@
   ],
   "logo": {
     "type": "chafa",
-    "source": "~/.config/fastfetch/cachyos-3d.png",
-    "width": 30,
-    "height": 14,
+    "source": "~/.cache/hotaru/logo.png",
+    "width": 34,
+    "height": 17,
     "padding": {
       "top": 1,
       "left": 2,

@@ -22,6 +22,7 @@ Generated files (do not edit by hand, they are overwritten):
     ~/.config/hypr/hyprlock.conf          lock screen (from ~/.config/hotaru/templates/)
     ~/.config/waybar/colors.jsonc         bar calendar + notification dot (included by config.jsonc)
     ~/.cache/hotaru/starship.toml         prompt (fish sets STARSHIP_CONFIG to it)
+    ~/.cache/hotaru/logo.png              fastfetch logo (from templates/logo.svg)
 """
 import colorsys
 import json
@@ -384,6 +385,26 @@ def waybar_include(p):
     return f"// {HEADER}\n" + json.dumps(cfg, indent=4, ensure_ascii=False) + "\n"
 
 
+LOGO_OUT = CACHE / "hotaru" / "logo.png"
+
+
+def render_logo(p):
+    """Fastfetch logo in the current palette (templates/logo.svg -> png via rsvg-convert)."""
+    tpl = TEMPLATES / "logo.svg"
+    if not tpl.exists():
+        return
+    svg = render_template(tpl.read_text(), p).split("\n", 1)[1]   # drop the header comment
+    svg_out = LOGO_OUT.with_suffix(".svg")
+    if svg_out.exists() and svg_out.read_text() == svg and LOGO_OUT.exists():
+        return
+    write(svg_out, svg)
+    try:
+        subprocess.run(["rsvg-convert", "-w", "512", "-h", "512", "-o", str(LOGO_OUT), str(svg_out)],
+                       check=True, capture_output=True, timeout=20)
+    except (FileNotFoundError, subprocess.SubprocessError) as e:
+        print(f"hotaru-theme: logo render failed ({e})", file=sys.stderr)
+
+
 def apply(pal):
     write(CFG / "hypr" / "ember" / "colors.lua", lua(pal))
     for app in ("waybar", "swaync", "wlogout"):
@@ -394,6 +415,7 @@ def apply(pal):
     if tpl.exists():
         write(CFG / "hypr" / "hyprlock.conf", render_template(tpl.read_text(), pal))
     write_starship(pal)
+    render_logo(pal)
     write(CFG / "waybar" / "colors.jsonc", waybar_include(pal))
     write(PALETTE_OUT, json.dumps(pal, indent=2) + "\n")
     reload_running()

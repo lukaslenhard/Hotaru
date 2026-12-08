@@ -475,13 +475,7 @@ class HotaruWindow(Adw.ApplicationWindow):
                 return subprocess.run(c, capture_output=True, text=True, timeout=5).stdout.strip()
             except Exception:
                 return ""
-        osr = {}
-        for line in Path("/etc/os-release").read_text().splitlines():
-            if "=" in line:
-                k, v = line.split("=", 1)
-                osr[k] = v.strip('"')
-        info("Edition", "Hotaru 蛍, a personal CachyOS edition")
-        info("Based on", osr.get("PRETTY_NAME", "CachyOS"))
+        info("System", "Hotaru 蛍")
         info("Kernel", os.uname().release)
         info("Compositor", (cmd("hyprctl", "version").splitlines() or ["Hyprland"])[0].split(" built")[0])
         info("Config", "~/.config/hotaru · ~/.config/hypr · tracked in ~/.dotfiles")

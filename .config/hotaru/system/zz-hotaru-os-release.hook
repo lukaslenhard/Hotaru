@@ -1,0 +1,16 @@
+# Hotaru: name the system "Hotaru" in /etc/os-release.
+# CachyOS rewrites /etc/os-release from its own hook (os-release.hook, cachyos-hooks)
+# whenever filesystem/cachyos-hooks update; this runs right after it (hooks run in
+# filename order). ID=cachyos and ID_LIKE=arch stay, so CachyOS tools keep working.
+# Installed to /etc/pacman.d/hooks/ ; source tracked in ~/.config/hotaru/system/.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+Target = cachyos-hooks
+
+[Action]
+Description = Naming the system Hotaru in /etc/os-release...
+When = PostTransaction
+Exec = /usr/bin/sed -i -e s/^NAME=.*/NAME=Hotaru/ -e s/^PRETTY_NAME=.*/PRETTY_NAME=Hotaru/ -e s/^LOGO=.*/LOGO=hotaru/ /etc/os-release
