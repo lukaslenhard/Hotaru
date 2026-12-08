@@ -1,74 +1,42 @@
 /* ╭─ EMBER flyout ─ bar flyouts (network, bluetooth) ─────────╮
-   Solid and matte to match the waybar islands. Anchored top-right,
-   right under the bar, like the swaync control centre.
+   Identical look to the app launcher: everything comes from ember.rasi
+   (glass via the "rofi" layer rule). Only placement and size differ:
+   anchored top-right under the bar, like the swaync control centre.
    Used by ~/.config/hypr/scripts/{network,bluetooth}-flyout.sh   */
 @import "ember.rasi"
 
 * {
-    mantle:  #121117;
-    surface: #1e1c24;
-    overlay: #26242c;
-    font:    "Noto Sans, MesloLGM Nerd Font Propo 12";
+    /* Nerd Font fallback for the row glyphs */
+    font: "Noto Sans, MesloLGM Nerd Font Propo 12";
 }
 
 window {
-    location:         northeast;
-    anchor:           northeast;
-    x-offset:         -14px;
-    y-offset:         54px;          /* bar margin 8 + height 38 + gap 8 */
-    width:            400px;
-    background-color: @mantle;
-    border:           1px;
-    border-color:     @surface;
-    border-radius:    12px;
+    location: northeast;
+    anchor:   northeast;
+    x-offset: -14px;
+    y-offset: 54px;       /* bar margin 8 + height 38 + gap 8 */
+    width:    420px;      /* same width as the notification centre */
 }
 
-mainbox {
-    padding:  12px;
-    spacing:  10px;
-    children: [ inputbar, message, listview ];
-}
-
-inputbar {
-    padding:          4px 6px 2px;
-    background-color: transparent;
-    border:           0;
-    children:         [ prompt, entry ];
-}
-prompt  { font: "Noto Sans Bold 14"; text-color: @text; }
-entry   {
-    placeholder:       "filter…";
-    placeholder-color: @overlay;
-    horizontal-align:  1;
-    text-color:        @subtext;
-}
-
-message {
-    padding:          8px 10px;
-    border-radius:    8px;
-    background-color: @surface;
-}
-textbox { text-color: @subtext; markup: true; }
+mainbox  { children: [ inputbar, message, listview ]; }
 
 listview {
     lines:        10;
-    dynamic:      true;
+    dynamic:      true;   /* shrink to the number of rows */
     fixed-height: false;
-    spacing:      2px;
 }
 
-element {
-    padding:       8px 10px;
-    border-radius: 8px;
-}
-element normal.normal, element alternate.normal { background-color: transparent; }
+/* rows carry pango markup (dimmed status text) */
+textbox      { markup: true; }
+element-text { markup: true; }
+
+/* "active" rows (connected link / device) use the launcher's selection
+   style, and a warm accent when not selected */
 element normal.active, element alternate.active { background-color: transparent; }
-element normal.active element-text,
-element alternate.active element-text            { text-color: @ember; }
-element selected.normal, element selected.active {
-    background-color: @surface;
-    border:           0;
+element normal.active element-text, element alternate.active element-text { text-color: @ember; }
+element selected.active {
+    background-color: #d0a06a26;
+    border:           1px;
+    border-color:     #d0a06a55;
 }
-element selected.normal element-text { text-color: @text; }
 element selected.active element-text { text-color: @gold; }
-element-text { markup: true; highlight: none; }
