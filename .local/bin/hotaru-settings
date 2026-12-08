@@ -157,20 +157,24 @@ def edid_hdr(output):
 
 # ── app-wide CSS: the settings app wears the current Hotaru palette ────────
 def palette_css(p):
+    o = p.get("app_glass", 1.0)
+
+    def bg(role, alpha=0.0):
+        return f"alpha(#{p[role]}, {min(1.0, o + alpha):.2f})" if o < 1.0 else f"#{p[role]}"
     return f"""
     @define-color accent_bg_color   #{p['ember']};
     @define-color accent_fg_color   #{p['base']};
     @define-color accent_color      #{p['gold']};
-    @define-color window_bg_color   #{p['base']};
+    @define-color window_bg_color   {bg('base')};
     @define-color window_fg_color   #{p['text']};
-    @define-color view_bg_color     #{p['base']};
-    @define-color headerbar_bg_color #{p['base']};
+    @define-color view_bg_color     {bg('base')};
+    @define-color headerbar_bg_color {bg('base', -0.08)};
     @define-color headerbar_fg_color #{p['text']};
-    @define-color card_bg_color     #{p['mantle']};
+    @define-color card_bg_color     {bg('mantle', -0.2)};
     @define-color card_fg_color     #{p['text']};
-    @define-color popover_bg_color  #{p['mantle']};
-    @define-color dialog_bg_color   #{p['mantle']};
-    @define-color sidebar_bg_color  #{p['mantle']};
+    @define-color popover_bg_color  {bg('mantle', 0.1)};
+    @define-color dialog_bg_color   {bg('mantle', 0.1)};
+    @define-color sidebar_bg_color  {bg('mantle', -0.1)};
     .swatch {{ border-radius: 10px; min-width: 44px; min-height: 44px;
                border: 1px solid alpha(#{p['text']}, 0.10); }}
     .swatch-label {{ font-size: 0.8em; color: #{p['subtext']}; }}
@@ -404,6 +408,7 @@ class HotaruWindow(Adw.ApplicationWindow):
         self.row_prefer.set_sensitive(wall)
         self.row_preset.set_sensitive(not wall)
         self.color_button.set_sensitive(bool(self.settings.get("accent")))
+        self.row_app_glass.set_sensitive(self.settings["glass"])
 
     # ── pages ────────────────────────────────────────────────────────────
     def page_appearance(self):
@@ -502,6 +507,15 @@ class HotaruWindow(Adw.ApplicationWindow):
         glass.set_active(self.settings["glass"])
         glass.connect("notify::active", lambda r, _: self.set("glass", r.get_active()))
         gs.add(glass)
+        self.row_app_glass = Adw.SpinRow.new_with_range(0.3, 1.0, 0.02)
+        self.row_app_glass.set_title("App glass")
+        self.row_app_glass.set_subtitle("How solid app backgrounds are (1.00 = solid). "
+                                        "Lower shows more of the glass blur behind windows")
+        self.row_app_glass.set_digits(2)
+        self.row_app_glass.set_value(float(self.settings.get("app_glass", 0.78)))
+        self.row_app_glass.connect("notify::value", lambda r, _: self.set(
+            "app_glass", round(r.get_value(), 2)))
+        gs.add(self.row_app_glass)
         page.add(gs)
         return page
 

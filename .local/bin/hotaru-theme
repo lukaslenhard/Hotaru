@@ -50,6 +50,7 @@ DEFAULTS = {
     "preset": "kohaku",           # used when from_wallpaper is off
     "accent": None,               # "#rrggbb" overrides the accent in any mode
     "glass": True,                # translucent launcher / flyouts / notifications
+    "app_glass": 0.78,            # with glass on: opacity of app backgrounds (1.0 = solid)
 }
 
 # ── presets ──────────────────────────────────────────────────────────────
@@ -226,6 +227,8 @@ def build_palette(s):
     pal["bronze"] = "8a7a5c" if exact_kohaku else mix(pal["ember"], pal["base"], 0.4)
     pal["source"] = source
     pal["glass"] = bool(s["glass"])
+    # opacity of GTK app backgrounds: < 1 lets Hyprland's acrylic glass show through
+    pal["app_glass"] = min(1.0, max(0.3, float(s.get("app_glass", 0.78)))) if s["glass"] else 1.0
     return pal
 
 
@@ -547,6 +550,18 @@ def gtk_adwaita(p):
         "popover_bg_color": p["mantle"], "popover_fg_color": p["text"],
         "thumbnail_bg_color": card, "thumbnail_fg_color": p["text"],
     }
+    # Glass: window, content, header bar and sidebar get alpha so the compositor's
+    # acrylic blur shows through; cards and thumbnails sit on top as faint lifts.
+    o = p.get("app_glass", 1.0)
+    if o < 1.0:
+        surf = {"window_bg_color": o, "view_bg_color": o, "headerbar_bg_color": o - 0.08,
+                "headerbar_backdrop_color": o - 0.08, "sidebar_bg_color": o - 0.1,
+                "secondary_sidebar_bg_color": o - 0.06, "dialog_bg_color": o + 0.1,
+                "popover_bg_color": o + 0.1}
+        for k, alpha in surf.items():
+            named[k] = a(named[k], min(1.0, max(0.2, alpha)))
+        named["card_bg_color"] = a(p["surface"], 0.38)
+        named["thumbnail_bg_color"] = a(p["surface"], 0.38)
     css = f"/* {HEADER} */\n" + "".join(f"@define-color {k} #{v};\n" for k, v in named.items())
     # libadwaita >= 1.6 reads CSS variables
     css += ":root {\n" + "".join(f"  --{k.replace('_', '-')}: #{v};\n" for k, v in named.items()) + "}\n"
