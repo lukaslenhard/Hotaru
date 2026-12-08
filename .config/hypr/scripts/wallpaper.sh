@@ -29,8 +29,17 @@ case "${1:-restore}" in
     restore) apply "$(cat "$STATE" 2>/dev/null || echo "$DEFAULT")" restore ;;
     random)  apply "$(list | shuf -n1)" ;;
     pick)
-        choice=$(list | sort | while read -r f; do printf '%s\0icon\x1f%s\n' "$(basename "$f")" "$f"; done \
-            | rofi -dmenu -i -p "wallpaper" -show-icons -theme-str 'element-icon { size: 6em; } listview { columns: 3; lines: 3; }' -format i) || exit 0
-        apply "$(list | sort | sed -n "$((choice + 1))p")" ;;
+        mapfile -t files < <(list | sort)
+        choice=$(for f in "${files[@]}"; do printf '%s\0icon\x1f%s\n' "$(basename "$f")" "$f"; done \
+            | rofi -dmenu -i -p "wallpaper" -show-icons -format i \
+                -theme-str 'window { width: 1500px; }
+                            listview { columns: 4; lines: 3; spacing: 10px; flow: horizontal; }
+                            element { orientation: vertical; padding: 6px; children: [ element-icon ]; }
+                            element-text { enabled: false; }
+                            element-icon { size: 340px; margin: -80px 0px; }')
+        status=$?
+        # only apply on a real selection (Esc / closing rofi must not change anything)
+        [[ $status -eq 0 && $choice =~ ^[0-9]+$ ]] || exit 0
+        apply "${files[$choice]}" ;;
     *) apply "$1" ;;
 esac
