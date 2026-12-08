@@ -88,7 +88,8 @@
         "input-filename": "temp1_input",
         "critical-threshold": 85,
         "format": " {temperatureC}°C",
-        "tooltip-format": "CPU (Tctl) {temperatureC}°C"
+        "tooltip-format": "CPU (Tctl) {temperatureC}°C",
+        "on-click": "~/.local/bin/hotaru-btop"
     },
     "temperature#gpu": {
         // RX 9070 XT edge temperature
@@ -96,7 +97,8 @@
         "input-filename": "temp1_input",
         "critical-threshold": 90,
         "format": "󰢮 {temperatureC}°C",
-        "tooltip-format": "GPU (edge) {temperatureC}°C"
+        "tooltip-format": "GPU (edge) {temperatureC}°C",
+        "on-click": "~/.local/bin/hotaru-btop"
     },
 
     "group/system": {

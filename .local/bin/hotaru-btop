@@ -1,0 +1,6 @@
+#!/bin/sh
+# Bar temperature click: toggle a floating btop window (like the flyouts).
+if hyprctl clients -j | grep -q '"class": "dev.hotaru.btop"'; then
+    exec hyprctl dispatch 'hl.dsp.window.close({ window = "class:dev.hotaru.btop" })' >/dev/null
+fi
+exec alacritty --class dev.hotaru.btop --title btop -e btop

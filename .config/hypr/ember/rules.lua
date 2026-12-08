@@ -29,6 +29,15 @@ for _, cls in ipairs(floaters) do
     })
 end
 
+-- btop, opened by clicking the temperatures in the bar (~/.local/bin/hotaru-btop)
+hl.window_rule({
+    name   = "float-btop",
+    match  = { class = "^dev\\.hotaru\\.btop$" },
+    float  = true,
+    size   = "1200 780",
+    center = true,
+})
+
 -- File pickers / dialogs
 hl.window_rule({
     name   = "float-dialogs",
