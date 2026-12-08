@@ -1,0 +1,29 @@
+#!/bin/bash
+# Restricted package helper for passwordless use via sudo.
+# Allowed:  claude-pkg install <pkg>...   (repo packages only)
+#           claude-pkg upgrade            (full system upgrade, pacman -Syu)
+# Installed root-owned at /usr/local/bin/claude-pkg; source tracked in ~/.dotfiles.
+set -euo pipefail
+PATH=/usr/bin
+die() { echo "claude-pkg: $*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || die "run via sudo"
+cmd=${1:-}; shift || true
+
+case "$cmd" in
+  install)
+    [[ $# -gt 0 ]] || die "no packages given"
+    for p in "$@"; do
+      # Plain package names only: no flags, paths or URLs.
+      [[ $p =~ ^[a-z0-9@_+][a-z0-9@._+-]*$ ]] || die "invalid package name: $p"
+    done
+    exec /usr/bin/pacman -S --needed --noconfirm -- "$@"
+    ;;
+  upgrade)
+    [[ $# -eq 0 ]] || die "upgrade takes no arguments"
+    exec /usr/bin/pacman -Syu --noconfirm
+    ;;
+  *)
+    die "usage: claude-pkg install <pkg>... | claude-pkg upgrade"
+    ;;
+esac

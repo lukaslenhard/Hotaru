@@ -1,0 +1,2 @@
+# Passwordless access to the restricted package helper only.
+lukas ALL=(root) NOPASSWD: /usr/local/bin/claude-pkg
