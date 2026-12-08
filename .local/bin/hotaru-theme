@@ -584,6 +584,44 @@ def render_logo(p):
         print(f"hotaru-theme: logo render failed ({e})", file=sys.stderr)
 
 
+def btop_theme(p):
+    h = lambda k: "#" + p[k]
+    m = lambda x, y, t: "#" + mix(p[x], p[y], t)
+    rows = {
+        "main_bg": h("base"), "main_fg": h("text"), "title": h("text"),
+        "hi_fg": h("ember"), "selected_bg": m("surface", "ember", 0.25), "selected_fg": h("text"),
+        "inactive_fg": h("ash"), "graph_text": h("subtext"), "meter_bg": h("overlay"),
+        "proc_misc": h("gold"), "div_line": h("overlay"),
+        "cpu_box": h("ember"), "mem_box": h("sand"), "net_box": h("rose"), "proc_box": h("bronze"),
+        "temp_start": h("sage"), "temp_mid": h("sand"), "temp_end": h("red"),
+        "cpu_start": h("bronze"), "cpu_mid": h("ember"), "cpu_end": h("gold"),
+        "free_start": m("base", "sage", 0.45), "free_mid": "", "free_end": h("sage"),
+        "cached_start": m("base", "ember", 0.45), "cached_mid": "", "cached_end": h("ember"),
+        "available_start": m("base", "sand", 0.45), "available_mid": "", "available_end": h("sand"),
+        "used_start": m("base", "rose", 0.45), "used_mid": "", "used_end": h("rose"),
+        "download_start": m("base", "ember", 0.35), "download_mid": m("base", "ember", 0.7), "download_end": h("ember"),
+        "upload_start": m("base", "rose", 0.35), "upload_mid": m("base", "rose", 0.7), "upload_end": h("rose"),
+        "process_start": h("ember"), "process_mid": h("sand"), "process_end": h("rose"),
+    }
+    return f"# {HEADER}\n" + "".join(f'theme[{k}]="{v}"\n' for k, v in rows.items())
+
+
+def write_btop(p):
+    d = CFG / "btop"
+    write(d / "themes" / "hotaru.theme", btop_theme(p))
+    # btop rewrites btop.conf itself on exit; only pin the two keys we own.
+    conf = d / "btop.conf"
+    want = {"color_theme": '"hotaru"', "theme_background": "False"}
+    lines = conf.read_text().splitlines() if conf.exists() else []
+    seen = set()
+    for i, ln in enumerate(lines):
+        k = ln.split("=", 1)[0].strip()
+        if k in want:
+            lines[i] = f"{k} = {want[k]}"; seen.add(k)
+    lines += [f"{k} = {v}" for k, v in want.items() if k not in seen]
+    write(conf, "\n".join(lines) + "\n")
+
+
 def apply(pal):
     write(CFG / "hypr" / "ember" / "colors.lua", lua(pal))
     for app in ("waybar", "swaync", "wlogout"):
@@ -597,6 +635,7 @@ def apply(pal):
     render_logo(pal)
     write_kde(pal)
     write_gtk(pal)
+    write_btop(pal)
     write(CFG / "waybar" / "colors.jsonc", waybar_include(pal))
     write(PALETTE_OUT, json.dumps(pal, indent=2) + "\n")
     reload_running()
