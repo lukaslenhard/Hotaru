@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""hotaru-gamemode: performance power profile while a game is open.
+
+Listens to Hyprland's event socket. While any window matching GAME (Steam/Proton
+games, gamescope, Windows .exe, CS2) is open, the power profile is switched to
+"performance"; when the last one closes, the previous profile comes back.
+Started from hypr/ember/autostart.lua; quits when Hyprland does.
+"""
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+
+GAME = re.compile(r"^(steam_app_.*|gamescope|cs2|.*\.exe)$", re.I)   # same as rules.lua
+
+
+def sh(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def game_windows():
+    try:
+        clients = json.loads(sh("hyprctl", "clients", "-j") or "[]")
+    except ValueError:
+        return set()
+    return {c["address"] for c in clients if GAME.match(c.get("class") or "")}
+
+
+class Switch:
+    def __init__(self):
+        self.games, self.saved = set(), None
+
+    def update(self):
+        if self.games and self.saved is None:
+            current = sh("powerprofilesctl", "get") or "balanced"
+            if current != "performance":
+                self.saved = current
+                sh("powerprofilesctl", "set", "performance")
+                print(f"game open: {current} -> performance", flush=True)
+            else:
+                self.saved = "performance"          # already there; nothing to restore
+        elif not self.games and self.saved is not None:
+            if self.saved != "performance":
+                sh("powerprofilesctl", "set", self.saved)
+                print(f"no games: back to {self.saved}", flush=True)
+            self.saved = None
+
+
+def main():
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    run = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    if not sig:
+        sys.exit("hotaru-gamemode: not running under Hyprland")
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(f"{run}/hypr/{sig}/.socket2.sock")
+
+    sw = Switch()
+    sw.games = game_windows()
+    sw.update()
+    buf = b""
+    try:
+        while chunk := s.recv(4096):
+            buf += chunk
+            *lines, buf = buf.split(b"\n")
+            changed = False
+            for raw in lines:
+                ev, _, data = raw.decode(errors="replace").partition(">>")
+                if ev == "openwindow":
+                    addr, _ws, cls, *_ = data.split(",", 3) + ["", "", ""]
+                    if GAME.match(cls):
+                        sw.games.add("0x" + addr.removeprefix("0x"))
+                        changed = True
+                elif ev == "closewindow":
+                    addr = "0x" + data.removeprefix("0x")
+                    if addr in sw.games:
+                        sw.games.discard(addr)
+                        changed = True
+            if changed:
+                sw.update()
+    finally:
+        sw.games.clear()
+        sw.update()                                  # never leave performance stuck on
+
+
+if __name__ == "__main__":
+    main()

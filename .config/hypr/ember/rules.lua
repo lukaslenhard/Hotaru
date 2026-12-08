@@ -65,12 +65,14 @@ hl.window_rule({
     idle_inhibit = "fullscreen",
 })
 
--- Games: no blur (saves GPU), tear-free immediate presentation is up to you
+-- Games: no blur/animations (saves GPU) and immediate presentation: lowest
+-- input latency, may tear above the VRR range (needs general.allow_tearing)
 hl.window_rule({
     name  = "games-no-blur",
     match = { class = "^(steam_app_.*|gamescope|cs2|.*\\.exe)$" },
-    no_blur = true,
-    no_anim = true,
+    no_blur   = true,
+    no_anim   = true,
+    immediate = true,
 })
 
 -- ── Layer rules: glass on the shell surfaces ─────────────────────────────

@@ -24,7 +24,7 @@ hl.config({
             inactive_border = C.rgba(C.surface, 0.6),
         },
         resize_on_border = true,
-        allow_tearing    = false,
+        allow_tearing    = true,    -- games marked "immediate" (rules.lua) may tear for lowest latency
         layout           = "dwindle",
         snap = { enabled = true },
     },
@@ -99,12 +99,16 @@ hl.config({
 
     master = { new_status = "master" },
 
+    render = {
+        direct_scanout = 2,   -- auto: fullscreen games skip compositing (less latency)
+    },
+
     misc = {
         force_default_wallpaper = 0,
         disable_hyprland_logo   = true,
         disable_splash_rendering = true,
         background_color        = "rgb(" .. C.base .. ")",
-        vrr                     = 0,
+        vrr                     = 2,   -- FreeSync/VRR for fullscreen apps (games), off on the desktop
         focus_on_activate       = true,
         animate_manual_resizes  = true,
         animate_mouse_windowdragging = true,
