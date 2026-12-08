@@ -1,0 +1,7 @@
+[Unit]
+Description=Rebuild kwin-effects-better-blur-dx against the installed KWin
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/better-blur-rebuild
+TimeoutStartSec=30min

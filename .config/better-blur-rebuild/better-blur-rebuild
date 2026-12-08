@@ -1,0 +1,39 @@
+#!/bin/bash
+# Rebuilds the Better Blur DX AUR package against the currently installed KWin.
+# Run as root by better-blur-rebuild.service (triggered by a pacman hook).
+set -euo pipefail
+
+BUILD_USER=lukas
+PKG=kwin-effects-better-blur-dx
+DIR=/home/$BUILD_USER/.cache/paru/clone/$PKG
+LOCK=/var/lib/pacman/db.lck
+
+notify() {
+    local uid; uid=$(id -u "$BUILD_USER")
+    runuser -u "$BUILD_USER" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+        notify-send -a "Better Blur" -i preferences-desktop-effects "$@" 2>/dev/null || true
+}
+
+# Wait for the pacman transaction that triggered us to finish (max 10 min).
+for _ in $(seq 600); do [[ -e $LOCK ]] || break; sleep 1; done
+if [[ -e $LOCK ]]; then
+    notify "Better Blur rebuild skipped" "pacman is still locked"; exit 1
+fi
+
+if [[ ! -d $DIR ]]; then
+    runuser -u "$BUILD_USER" -- git clone "https://aur.archlinux.org/$PKG.git" "$DIR"
+else
+    runuser -u "$BUILD_USER" -- git -C "$DIR" pull --ff-only || true
+fi
+
+cd "$DIR"
+if ! runuser -u "$BUILD_USER" -- makepkg -f -c --noconfirm; then
+    notify -u critical "Better Blur rebuild failed" "See: journalctl -u better-blur-rebuild"
+    exit 1
+fi
+
+mapfile -t pkgs < <(runuser -u "$BUILD_USER" -- makepkg --packagelist)
+pacman -U --noconfirm "${pkgs[@]}"
+
+kwin=$(pacman -Q kwin | cut -d' ' -f2)
+notify "Better Blur rebuilt for KWin $kwin" "Log out and back in to activate it."

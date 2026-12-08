@@ -1,0 +1,13 @@
+# Rebuild kwin-effects-better-blur-dx whenever KWin changes, since the
+# plugin is ABI-locked to the exact KWin version it was built against.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = kwin
+
+[Action]
+Description = Scheduling Better Blur DX rebuild for new KWin...
+When = PostTransaction
+# --no-block: the service waits for pacman to release its lock, then installs.
+Exec = /usr/bin/systemctl start --no-block better-blur-rebuild.service
