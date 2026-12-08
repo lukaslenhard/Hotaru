@@ -3,7 +3,7 @@
   "modules": [
     "title",
     "separator",
-    "os",
+    { "type": "os", "key": "OS", "format": "Hotaru 蛍 · {pretty-name} {arch}" },
     "host",
     "kernel",
     "uptime",

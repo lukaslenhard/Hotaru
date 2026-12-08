@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""Hotaru Settings 蛍: settings app for the Hotaru desktop (GTK4 + libadwaita).
+
+Every change is saved to ~/.config/hotaru/settings.json and applied right away
+through hotaru-theme. Open it with SUPER+I or from the app launcher.
+"""
+import hashlib
+import json
+import os
+import random
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
+
+HOME = Path.home()
+BIN = HOME / ".local" / "bin"
+THEME = str(BIN / "hotaru-theme")
+WALLPAPER_SH = str(HOME / ".config" / "hypr" / "scripts" / "wallpaper.sh")
+SETTINGS = HOME / ".config" / "hotaru" / "settings.json"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
+PALETTE = CACHE / "hotaru" / "palette.json"
+THUMBS = CACHE / "hotaru" / "thumbs"
+WALL_STATE = CACHE / "ember" / "wallpaper"
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+APP_ID = "dev.hotaru.Settings"
+
+
+def load_engine():
+    """Import hotaru-theme as a module, for its defaults, presets and schemes."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("hotaru_theme", THEME)
+    spec = importlib.util.spec_from_loader("hotaru_theme", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+ENGINE = load_engine()
+
+
+def read_json(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+# ── app-wide CSS: the settings app wears the current Hotaru palette ────────
+def palette_css(p):
+    return f"""
+    @define-color accent_bg_color   #{p['ember']};
+    @define-color accent_fg_color   #{p['base']};
+    @define-color accent_color      #{p['gold']};
+    @define-color window_bg_color   #{p['base']};
+    @define-color window_fg_color   #{p['text']};
+    @define-color view_bg_color     #{p['base']};
+    @define-color headerbar_bg_color #{p['base']};
+    @define-color headerbar_fg_color #{p['text']};
+    @define-color card_bg_color     #{p['mantle']};
+    @define-color card_fg_color     #{p['text']};
+    @define-color popover_bg_color  #{p['mantle']};
+    @define-color dialog_bg_color   #{p['mantle']};
+    @define-color sidebar_bg_color  #{p['mantle']};
+    .swatch {{ border-radius: 10px; min-width: 44px; min-height: 44px;
+               border: 1px solid alpha(#{p['text']}, 0.10); }}
+    .swatch-label {{ font-size: 0.8em; color: #{p['subtext']}; }}
+    .hero-title {{ font-size: 2.4em; font-weight: 800; color: #{p['ember']}; }}
+    .hero-kanji {{ font-size: 4.2em; font-weight: 300; color: #{p['gold']}; }}
+    .thumb {{ border-radius: 10px; }}
+    .thumb-current {{ outline: 3px solid #{p['ember']}; outline-offset: 2px; border-radius: 10px; }}
+    {"".join(f".swatch-{r} {{ background: #{p[r]}; }}" for r in ENGINE.ROLES)}
+    .kbd {{ font-family: monospace; font-weight: 700; color: #{p['ember']};
+            background: #{p['surface']}; border-radius: 6px; padding: 2px 8px; }}
+    """
+
+
+class Swatch(Gtk.Box):
+    def __init__(self, role, name):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4,
+                         halign=Gtk.Align.CENTER)
+        self.chip = Gtk.Box(css_classes=["swatch", f"swatch-{role}"])
+        self.label = Gtk.Label(label=name, css_classes=["swatch-label"])
+        self.append(self.chip)
+        self.append(self.label)
+
+    def set_color(self, hexc):  # the colour itself comes from palette_css()
+        self.set_tooltip_text(f"#{hexc}")
+
+
+class HotaruWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Hotaru Settings")
+        self.set_default_size(900, 680)
+        self.settings = dict(ENGINE.DEFAULTS)
+        self.settings.update(read_json(SETTINGS, {}))
+        self._loading = True
+        self._apply_pending = False
+        self._apply_running = False
+
+        self.toasts = Adw.ToastOverlay()
+        stack = Adw.ViewStack()
+        stack.add_titled_with_icon(self.page_appearance(), "appearance", "Appearance",
+                                   "applications-graphics-symbolic")
+        stack.add_titled_with_icon(self.page_wallpaper(), "wallpaper", "Wallpaper",
+                                   "preferences-desktop-wallpaper-symbolic")
+        stack.add_titled_with_icon(self.page_shortcuts(), "shortcuts", "Shortcuts",
+                                   "input-keyboard-symbolic")
+        stack.add_titled_with_icon(self.page_about(), "about", "About",
+                                   "help-about-symbolic")
+
+        header = Adw.HeaderBar()
+        header.set_title_widget(Adw.ViewSwitcher(stack=stack,
+                                                 policy=Adw.ViewSwitcherPolicy.WIDE))
+        view = Adw.ToolbarView()
+        view.add_top_bar(header)
+        self.toasts.set_child(stack)
+        view.set_content(self.toasts)
+        self.set_content(view)
+
+        self.sync_sensitivity()
+        self.refresh_palette()
+        self._loading = False
+        if app.start_page:
+            stack.set_visible_child_name(app.start_page)
+
+    # ── settings plumbing ────────────────────────────────────────────────
+    def set(self, key, value):
+        if self._loading or self.settings.get(key) == value:
+            return
+        self.settings[key] = value
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS.write_text(json.dumps(self.settings, indent=2) + "\n")
+        self.sync_sensitivity()
+        self.apply()
+
+    def apply(self):
+        """Run hotaru-theme in the background; coalesce rapid changes."""
+        if self._apply_running:
+            self._apply_pending = True
+            return
+        self._apply_running = True
+
+        def work():
+            r = subprocess.run([THEME, "apply"], capture_output=True, text=True)
+            GLib.idle_add(done, r)
+
+        def done(r):
+            self._apply_running = False
+            if r.returncode != 0 or "failed" in r.stderr:
+                msg = (r.stderr.strip().splitlines() or ["hotaru-theme failed"])[-1]
+                self.toast(msg.replace("hotaru-theme: ", ""))
+            self.refresh_palette()
+            if self._apply_pending:
+                self._apply_pending = False
+                self.apply()
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def toast(self, text):
+        self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=3))
+
+    def refresh_palette(self):
+        p = read_json(PALETTE, None) or ENGINE.build_palette(self.settings)
+        self.get_application().css.load_from_string(palette_css(p))
+        for role, sw in self.swatches.items():
+            sw.set_color(p[role])
+        src = p.get("source", "")
+        self.palette_group.set_description(
+            f"{p.get('label', '')}  ·  accent #{p['ember']}" +
+            ("  ·  custom accent" if "accent" in src else ""))
+        if not self.settings.get("accent"):
+            self._set_color_button(p["ember"])
+
+    def sync_sensitivity(self):
+        wall = self.settings["from_wallpaper"]
+        self.row_scheme.set_sensitive(wall)
+        self.row_prefer.set_sensitive(wall)
+        self.row_preset.set_sensitive(not wall)
+        self.color_button.set_sensitive(bool(self.settings.get("accent")))
+
+    # ── pages ────────────────────────────────────────────────────────────
+    def page_appearance(self):
+        page = Adw.PreferencesPage()
+
+        # palette preview
+        self.palette_group = Adw.PreferencesGroup(title="Current palette")
+        box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=6,
+                          min_children_per_line=6, column_spacing=6, row_spacing=10,
+                          margin_top=6, margin_bottom=6, homogeneous=True)
+        names = {"base": "base", "mantle": "mantle", "surface": "surface", "overlay": "overlay",
+                 "text": "text", "subtext": "subtext", "ember": "accent", "gold": "bright",
+                 "sand": "second", "rose": "third", "red": "red", "sage": "green"}
+        self.swatches = {}
+        for role, label in names.items():
+            sw = Swatch(role, label)
+            self.swatches[role] = sw
+            box.append(sw)
+        self.palette_group.add(box)
+        page.add(self.palette_group)
+
+        # colours
+        g = Adw.PreferencesGroup(title="Colours",
+                                 description="Changes apply to the whole desktop instantly.")
+        wall = Adw.SwitchRow(title="Colours from wallpaper",
+                             subtitle="Pick the palette from the current wallpaper (Material You)")
+        wall.set_active(self.settings["from_wallpaper"])
+        wall.connect("notify::active", lambda r, _: self.set("from_wallpaper", r.get_active()))
+        g.add(wall)
+
+        schemes = list(ENGINE.SCHEMES.items())
+        self.row_scheme = Adw.ComboRow(title="Colour style",
+                                       subtitle="How the palette is built from the image",
+                                       model=Gtk.StringList.new([v for _, v in schemes]))
+        keys = [k for k, _ in schemes]
+        self.row_scheme.set_selected(keys.index(self.settings["scheme"])
+                                     if self.settings["scheme"] in keys else 0)
+        self.row_scheme.connect("notify::selected",
+                                lambda r, _: self.set("scheme", keys[r.get_selected()]))
+        g.add(self.row_scheme)
+
+        prefs = [("saturation", "Most colourful"), ("darkness", "Darkest"),
+                 ("lightness", "Lightest"), ("less-saturation", "Most muted"),
+                 ("value", "Brightest")]
+        self.row_prefer = Adw.ComboRow(title="Prefer",
+                                       subtitle="Which colour wins when the image has several",
+                                       model=Gtk.StringList.new([v for _, v in prefs]))
+        pk = [k for k, _ in prefs]
+        self.row_prefer.set_selected(pk.index(self.settings["prefer"])
+                                     if self.settings["prefer"] in pk else 0)
+        self.row_prefer.connect("notify::selected",
+                                lambda r, _: self.set("prefer", pk[r.get_selected()]))
+        g.add(self.row_prefer)
+
+        presets = list(ENGINE.PRESETS.items())
+        self.row_preset = Adw.ComboRow(title="Preset palette",
+                                       subtitle="Used when colours from wallpaper is off",
+                                       model=Gtk.StringList.new([v["label"] for _, v in presets]))
+        prk = [k for k, _ in presets]
+        self.row_preset.set_selected(prk.index(self.settings["preset"])
+                                     if self.settings["preset"] in prk else 0)
+        self.row_preset.connect("notify::selected",
+                                lambda r, _: self.set("preset", prk[r.get_selected()]))
+        g.add(self.row_preset)
+        page.add(g)
+
+        # accent
+        ga = Adw.PreferencesGroup(title="Accent")
+        custom = Adw.SwitchRow(title="Custom accent colour",
+                               subtitle="Override the accent from the wallpaper or preset")
+        custom.set_active(bool(self.settings.get("accent")))
+        self.color_button = Gtk.ColorDialogButton(
+            dialog=Gtk.ColorDialog(title="Accent colour", with_alpha=False),
+            valign=Gtk.Align.CENTER)
+        if self.settings.get("accent"):
+            self._set_color_button(self.settings["accent"])
+        self.color_button.connect("notify::rgba", self.on_color)
+        custom.add_suffix(self.color_button)
+
+        def on_custom(row, _):
+            if row.get_active():
+                c = self.color_button.get_rgba()
+                self.set("accent", "#%02x%02x%02x" % (round(c.red * 255), round(c.green * 255),
+                                                      round(c.blue * 255)))
+            else:
+                self.set("accent", None)
+        custom.connect("notify::active", on_custom)
+        ga.add(custom)
+        page.add(ga)
+
+        # surfaces
+        gs = Adw.PreferencesGroup(title="Surfaces")
+        glass = Adw.SwitchRow(title="Glass panels",
+                              subtitle="Translucent launcher, flyouts and notifications; "
+                                       "off makes them solid like the bar")
+        glass.set_active(self.settings["glass"])
+        glass.connect("notify::active", lambda r, _: self.set("glass", r.get_active()))
+        gs.add(glass)
+        page.add(gs)
+        return page
+
+    def _set_color_button(self, hexc):
+        c = Gdk.RGBA()
+        c.parse("#" + hexc.lstrip("#"))
+        self._loading_color = True
+        self.color_button.set_rgba(c)
+        self._loading_color = False
+
+    def on_color(self, btn, _):
+        if getattr(self, "_loading_color", False) or not self.settings.get("accent"):
+            return
+        c = btn.get_rgba()
+        self.set("accent", "#%02x%02x%02x" % (round(c.red * 255), round(c.green * 255),
+                                              round(c.blue * 255)))
+
+    # ── wallpaper ────────────────────────────────────────────────────────
+    def wall_dir(self):
+        return Path(self.settings.get("wallpaper_dir") or HOME / "Pictures" / "Wallpapers")
+
+    def page_wallpaper(self):
+        page = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(title="Wallpaper")
+        self.row_dir = Adw.ActionRow(title="Folder", subtitle=str(self.wall_dir()))
+        b = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER,
+                       tooltip_text="Choose folder", css_classes=["flat"])
+        b.connect("clicked", self.on_choose_dir)
+        self.row_dir.add_suffix(b)
+        g.add(self.row_dir)
+        rnd = Adw.ActionRow(title="Random wallpaper", subtitle="Also on SUPER+W",
+                            activatable=True)
+        rnd.add_suffix(Gtk.Image(icon_name="media-playlist-shuffle-symbolic"))
+        rnd.connect("activated", lambda *_: self.set_wallpaper(None))
+        g.add(rnd)
+        page.add(g)
+
+        gg = Adw.PreferencesGroup(title="Pick one",
+                                  description="Click a picture to use it. With colours from "
+                                              "wallpaper on, the whole desktop follows.")
+        self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,
+                                max_children_per_line=4, min_children_per_line=2,
+                                column_spacing=10, row_spacing=10, homogeneous=True)
+        self.flow.connect("child-activated", self.on_thumb)
+        gg.add(self.flow)
+        page.add(gg)
+        self.load_thumbs()
+        return page
+
+    def on_choose_dir(self, _btn):
+        d = Gtk.FileDialog(title="Wallpaper folder")
+        d.set_initial_folder(Gio.File.new_for_path(str(self.wall_dir())))
+
+        def done(dlg, res):
+            try:
+                f = dlg.select_folder_finish(res)
+            except GLib.Error:
+                return
+            self.settings["wallpaper_dir"] = f.get_path()
+            SETTINGS.write_text(json.dumps(self.settings, indent=2) + "\n")
+            self.row_dir.set_subtitle(f.get_path())
+            self.load_thumbs()
+        d.select_folder(self, None, done)
+
+    def images(self):
+        d = self.wall_dir()
+        if not d.is_dir():
+            return []
+        return sorted(p for p in d.rglob("*")
+                      if p.suffix.lower() in IMAGE_EXT and not any(
+                          part.startswith(".") for part in p.relative_to(d).parts))
+
+    def load_thumbs(self):
+        while (c := self.flow.get_first_child()) is not None:
+            self.flow.remove(c)
+        current = WALL_STATE.read_text().strip() if WALL_STATE.exists() else ""
+        files = self.images()
+        if not files:
+            self.flow.append(Gtk.Label(label=f"No images in {self.wall_dir()}",
+                                       css_classes=["dim-label"]))
+            return
+        for f in files:
+            pic = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True,
+                              css_classes=["thumb"], overflow=Gtk.Overflow.HIDDEN)
+            pic.set_size_request(190, 107)
+            pic.path = str(f)
+            pic.set_tooltip_text(f.name)
+            if str(f) == current:
+                pic.add_css_class("thumb-current")
+            self.flow.append(pic)
+        threading.Thread(target=self._thumb_worker,
+                         args=([c.get_child() for c in self._flow_children()],),
+                         daemon=True).start()
+
+    def _flow_children(self):
+        c = self.flow.get_first_child()
+        while c is not None:
+            yield c
+            c = c.get_next_sibling()
+
+    def _thumb_worker(self, pictures):
+        THUMBS.mkdir(parents=True, exist_ok=True)
+        for pic in pictures:
+            src = Path(pic.path)
+            try:
+                key = hashlib.sha1(f"{src}:{src.stat().st_mtime}".encode()).hexdigest()
+                t = THUMBS / f"{key}.png"
+                if not t.exists():
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(src), 384, 216, True)
+                    pb.savev(str(t), "png", [], [])
+                GLib.idle_add(lambda p=pic, f=str(t): p.set_filename(f) or False)
+            except Exception:
+                continue
+
+    def on_thumb(self, _flow, child):
+        self.set_wallpaper(child.get_child().path)
+
+    def set_wallpaper(self, path):
+        args = [WALLPAPER_SH, path] if path else [WALLPAPER_SH, "random"]
+        if not path:
+            imgs = self.images()
+            if not imgs:
+                return
+            args = [WALLPAPER_SH, str(random.choice(imgs))]
+
+        def work():
+            subprocess.run(args, capture_output=True)
+            # wallpaper.sh recolours in the background; wait for it, then refresh
+            subprocess.run([THEME, "apply", "--wallpaper"], capture_output=True)
+            GLib.idle_add(after)
+
+        def after():
+            self.refresh_palette()
+            current = WALL_STATE.read_text().strip() if WALL_STATE.exists() else ""
+            for c in self._flow_children():
+                pic = c.get_child()
+                if hasattr(pic, "path"):
+                    (pic.add_css_class if pic.path == current else pic.remove_css_class)(
+                        "thumb-current")
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
+    # ── shortcuts ────────────────────────────────────────────────────────
+    def page_shortcuts(self):
+        page = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(title="Keyboard shortcuts",
+                                 description="SUPER is the Windows key. Change them in "
+                                             "~/.config/hypr/ember/binds.lua")
+        try:
+            binds = json.loads(subprocess.run(["hyprctl", "binds", "-j"], capture_output=True,
+                                              text=True, timeout=5).stdout)
+        except Exception:
+            binds = []
+        mods = [(64, "SUPER"), (4, "CTRL"), (8, "ALT"), (1, "SHIFT")]
+        for b in binds:
+            desc = b.get("description")
+            if not desc:
+                continue
+            keys = [n for bit, n in mods if b.get("modmask", 0) & bit] + [b.get("key", "")]
+            row = Adw.ActionRow(title=GLib.markup_escape_text(desc))
+            row.add_suffix(Gtk.Label(label=" + ".join(keys), css_classes=["kbd"],
+                                     valign=Gtk.Align.CENTER))
+            g.add(row)
+        page.add(g)
+        return page
+
+    # ── about ────────────────────────────────────────────────────────────
+    def page_about(self):
+        page = Adw.PreferencesPage()
+        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4,
+                       halign=Gtk.Align.CENTER, margin_top=24, margin_bottom=12)
+        hero.append(Gtk.Label(label="蛍", css_classes=["hero-kanji"]))
+        hero.append(Gtk.Label(label="Hotaru", css_classes=["hero-title"]))
+        hero.append(Gtk.Label(label="a firefly takes its colour from the night around it",
+                              css_classes=["dim-label"]))
+        hg = Adw.PreferencesGroup()
+        hg.add(hero)
+        page.add(hg)
+
+        g = Adw.PreferencesGroup(title="System")
+
+        def info(title, value):
+            r = Adw.ActionRow(title=title, subtitle=GLib.markup_escape_text(value or "?"))
+            r.add_css_class("property")
+            g.add(r)
+
+        def cmd(*c):
+            try:
+                return subprocess.run(c, capture_output=True, text=True, timeout=5).stdout.strip()
+            except Exception:
+                return ""
+        osr = {}
+        for line in Path("/etc/os-release").read_text().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                osr[k] = v.strip('"')
+        info("Edition", "Hotaru 蛍, a personal CachyOS edition")
+        info("Based on", osr.get("PRETTY_NAME", "CachyOS"))
+        info("Kernel", os.uname().release)
+        info("Compositor", (cmd("hyprctl", "version").splitlines() or ["Hyprland"])[0].split(" built")[0])
+        info("Config", "~/.config/hotaru · ~/.config/hypr · tracked in ~/.dotfiles")
+        page.add(g)
+        return page
+
+
+class HotaruApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.css = Gtk.CssProvider()
+        self.start_page = None
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), self.css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def do_activate(self):
+        win = self.get_active_window() or HotaruWindow(self)
+        win.present()
+
+
+if __name__ == "__main__":
+    # hotaru-settings [--page appearance|wallpaper|shortcuts|about]
+    argv = list(sys.argv)
+    app = HotaruApp()
+    if "--page" in argv:
+        i = argv.index("--page")
+        app.start_page = argv[i + 1] if i + 1 < len(argv) else None
+        del argv[i:i + 2]
+    sys.exit(app.run(argv))

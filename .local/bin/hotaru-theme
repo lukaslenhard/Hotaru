@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""
+hotaru-theme: the colour engine of Hotaru 蛍 (a personal CachyOS + Hyprland edition).
+
+Builds one palette, from the wallpaper (matugen / Material You) or from a preset,
+and writes it to every themed app, then reloads what's running.
+
+    hotaru-theme apply              regenerate from ~/.config/hotaru/settings.json
+    hotaru-theme apply --wallpaper  same, but only if "colours from wallpaper" is on
+                                    (used by wallpaper.sh after a wallpaper change)
+    hotaru-theme palette            print the current palette as JSON
+    hotaru-theme presets            list preset names
+
+Settings live in ~/.config/hotaru/settings.json (the Hotaru Settings app edits it).
+Generated files (do not edit by hand, they are overwritten):
+    ~/.config/hypr/ember/colors.lua       Hyprland borders, glow, blur tint
+    ~/.config/waybar/colors.css           bar
+    ~/.config/swaync/colors.css           notifications
+    ~/.config/wlogout/colors.css          power menu
+    ~/.config/rofi/colors.rasi            launcher + flyouts
+    ~/.config/alacritty/colors.toml       terminal
+    ~/.config/hypr/hyprlock.conf          lock screen (from ~/.config/hotaru/templates/)
+    ~/.config/waybar/colors.jsonc         bar calendar + notification dot (included by config.jsonc)
+    ~/.cache/hotaru/starship.toml         prompt (fish sets STARSHIP_CONFIG to it)
+"""
+import colorsys
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+CFG = HOME / ".config"
+HOTARU = CFG / "hotaru"
+SETTINGS = HOTARU / "settings.json"
+TEMPLATES = HOTARU / "templates"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
+PALETTE_OUT = CACHE / "hotaru" / "palette.json"
+WALL_STATE = CACHE / "ember" / "wallpaper"
+
+DEFAULTS = {
+    "from_wallpaper": True,       # derive the palette from the wallpaper
+    "scheme": "scheme-tonal-spot",  # matugen scheme type
+    "prefer": "saturation",       # which colour matugen picks when the image has several
+    "preset": "kohaku",           # used when from_wallpaper is off
+    "accent": None,               # "#rrggbb" overrides the accent in any mode
+    "glass": True,                # translucent launcher / flyouts / notifications
+}
+
+# ── presets ──────────────────────────────────────────────────────────────
+# Roles: base < mantle < surface < overlay (backgrounds, dark to lighter),
+# text / subtext, ember = accent, gold = bright accent, sand = secondary,
+# rose = tertiary, red = error, sage = success/green.
+PRESETS = {
+    "kohaku": {  # 琥珀 amber: the original Ember palette
+        "label": "Kohaku 琥珀 · amber",
+        "base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "overlay": "26242c",
+        "text": "e6dfcb", "subtext": "8a8372", "ember": "d0a06a", "gold": "e0b050",
+        "sand": "c3b48d", "rose": "c08a9a", "red": "d0685a", "sage": "9db07a",
+    },
+    "sakura": {  # 桜 cherry blossom
+        "label": "Sakura 桜 · cherry blossom",
+        "base": "0e0b0e", "mantle": "151116", "surface": "221c24", "overlay": "2b242d",
+        "text": "ecdfe4", "subtext": "8e7f87", "ember": "e89cb4", "gold": "f4b8c8",
+        "sand": "c8b4bc", "rose": "b9a3d6", "red": "e06c75", "sage": "a3be8c",
+    },
+    "matcha": {  # 抹茶 green tea
+        "label": "Matcha 抹茶 · green tea",
+        "base": "0a0c0a", "mantle": "111411", "surface": "1c211c", "overlay": "252b25",
+        "text": "e2e6d6", "subtext": "858b78", "ember": "9cc07a", "gold": "c4d88a",
+        "sand": "b8bfa0", "rose": "d0a06a", "red": "d0685a", "sage": "7fb8a8",
+    },
+    "ai": {  # 藍 indigo
+        "label": "Ai 藍 · indigo",
+        "base": "0a0b10", "mantle": "11131a", "surface": "1c1f2a", "overlay": "252936",
+        "text": "dfe3ee", "subtext": "7f8699", "ember": "7f9ce0", "gold": "a6bcf0",
+        "sand": "a9b4c8", "rose": "c08ac8", "red": "d0685a", "sage": "9db07a",
+    },
+}
+
+# Terminal colours of Kohaku; other palettes get these nudged toward their accent.
+KOHAKU_ANSI = {
+    "red": "d0685a", "green": "9db07a", "yellow": "e0b050", "blue": "7a9cc0",
+    "magenta": "c08a9a", "cyan": "7fb8a8",
+    "bright_red": "e08070", "bright_green": "b5c892", "bright_yellow": "f0c870",
+    "bright_blue": "94b4d4", "bright_magenta": "d4a2b0", "bright_cyan": "98ccbc",
+    "orange": "e0905a",
+}
+
+SCHEMES = {
+    "scheme-tonal-spot": "Tonal spot (calm)",
+    "scheme-vibrant": "Vibrant",
+    "scheme-expressive": "Expressive",
+    "scheme-fidelity": "Fidelity (true to image)",
+    "scheme-content": "Content",
+    "scheme-fruit-salad": "Fruit salad",
+    "scheme-rainbow": "Rainbow",
+    "scheme-neutral": "Neutral",
+    "scheme-monochrome": "Monochrome",
+}
+
+
+# ── colour maths ─────────────────────────────────────────────────────────
+def to_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+def to_hex(rgb):
+    return "".join(f"{max(0, min(255, round(c * 255))):02x}" for c in rgb)
+
+
+def mix(a, b, t):
+    """t=0 -> a, t=1 -> b"""
+    ra, rb = to_rgb(a), to_rgb(b)
+    return to_hex(tuple(x + (y - x) * t for x, y in zip(ra, rb)))
+
+
+def hls(h):
+    return colorsys.rgb_to_hls(*to_rgb(h))
+
+
+def from_hls(hh, l, s):
+    return to_hex(colorsys.hls_to_rgb(hh % 1.0, max(0, min(1, l)), max(0, min(1, s))))
+
+
+def brighten(h, dl=0.08, ds=0.10):
+    hh, l, s = hls(h)
+    return from_hls(hh, l + dl, s + ds)
+
+
+def harmonize(color, accent, max_deg=15):
+    """Rotate color's hue toward accent's hue (Material 'harmonize')."""
+    ch, cl, cs = hls(color)
+    ah, _, as_ = hls(accent)
+    if as_ < 0.08:          # grey accent: nothing to lean toward
+        return color
+    d = ((ah - ch + 0.5) % 1.0) - 0.5          # signed shortest distance, in turns
+    step = max(-max_deg / 360, min(max_deg / 360, d * 0.5))
+    return from_hls(ch + step, cl, cs)
+
+
+# ── palette building ─────────────────────────────────────────────────────
+def load_settings():
+    s = dict(DEFAULTS)
+    try:
+        s.update(json.loads(SETTINGS.read_text()))
+    except FileNotFoundError:
+        pass
+    except json.JSONDecodeError as e:
+        print(f"hotaru-theme: settings.json is invalid ({e}); using defaults", file=sys.stderr)
+    return s
+
+
+def save_settings(s):
+    HOTARU.mkdir(parents=True, exist_ok=True)
+    SETTINGS.write_text(json.dumps(s, indent=2) + "\n")
+
+
+def current_wallpaper():
+    try:
+        p = WALL_STATE.read_text().strip()
+        return p if p and Path(p).exists() else None
+    except FileNotFoundError:
+        return None
+
+
+def from_matugen(image, scheme, prefer):
+    out = subprocess.run(
+        ["matugen", "image", image, "--json", "hex", "--dry-run", "-m", "dark",
+         "-t", scheme, "--prefer", prefer],
+        capture_output=True, text=True, timeout=60)
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip().splitlines()[-1] if out.stderr else "matugen failed")
+    c = json.loads(out.stdout)["colors"]
+    g = lambda k: c[k]["dark"]["color"].lstrip("#")
+    accent = g("primary")
+    return {
+        "label": "From wallpaper",
+        "base": g("surface_container_lowest"),
+        "mantle": g("surface_container_low"),
+        "surface": g("surface_container_high"),
+        "overlay": g("surface_container_highest"),
+        "text": g("on_surface"),
+        "subtext": g("outline"),
+        "ember": accent,
+        "gold": brighten(accent),
+        "sand": g("secondary"),
+        "rose": g("tertiary"),
+        "red": harmonize(PRESETS["kohaku"]["red"], accent),
+        "sage": harmonize(PRESETS["kohaku"]["sage"], accent),
+    }
+
+
+def build_palette(s):
+    pal, source = None, "preset"
+    if s["from_wallpaper"]:
+        wall = current_wallpaper()
+        if wall:
+            try:
+                pal, source = from_matugen(wall, s["scheme"], s["prefer"]), "wallpaper"
+            except Exception as e:  # fall back to the preset rather than break the desktop
+                print(f"hotaru-theme: wallpaper colours failed ({e}); using preset", file=sys.stderr)
+    if pal is None:
+        pal = dict(PRESETS.get(s["preset"], PRESETS["kohaku"]))
+        pal["label"] = pal.get("label", s["preset"])
+
+    if s.get("accent"):
+        acc = s["accent"].lstrip("#").lower()
+        if re.fullmatch(r"[0-9a-f]{6}", acc):
+            pal["ember"], pal["gold"] = acc, brighten(acc)
+            source += "+accent"
+
+    # terminal colours
+    exact_kohaku = source == "preset" and s["preset"] == "kohaku"
+    ansi = {k: (v if exact_kohaku else harmonize(v, pal["ember"])) for k, v in KOHAKU_ANSI.items()}
+    ansi["red"], ansi["green"] = pal["red"], pal["sage"]
+    ansi["bright_white"] = "f4eedd" if exact_kohaku else brighten(pal["text"], 0.04, 0)
+    pal["ansi"] = ansi
+    pal["ash"] = "5a554c" if exact_kohaku else mix(pal["subtext"], pal["surface"], 0.45)
+    pal["bronze"] = "8a7a5c" if exact_kohaku else mix(pal["ember"], pal["base"], 0.4)
+    pal["source"] = source
+    pal["glass"] = bool(s["glass"])
+    return pal
+
+
+# ── writers ──────────────────────────────────────────────────────────────
+ROLES = ["base", "mantle", "surface", "overlay", "text", "subtext",
+         "ember", "gold", "sand", "rose", "red", "sage"]
+HEADER = "generated by hotaru-theme from ~/.config/hotaru/settings.json, do not edit"
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)
+
+
+def a(hexc, alpha):
+    return f"{hexc}{round(alpha * 255):02x}"
+
+
+def gtk_css(p):
+    lines = [f"/* {HEADER} */"]
+    lines += [f"@define-color {r:<8} #{p[r]};" for r in ROLES]
+    # panel backgrounds: translucent glass or solid, per the "glass" setting
+    g = p["glass"]
+    lines += [
+        f"@define-color panel_bg {'alpha(@base, 0.55)' if g else '@mantle'};",
+        f"@define-color card_bg  {'alpha(@base, 0.62)' if g else '@mantle'};",
+        f"@define-color card_alt {'alpha(@surface, 0.45)' if g else '@surface'};",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def rasi(p):
+    g = p["glass"]
+    v = {
+        "base": f"#{p['base']}",
+        "glass": f"#{a(p['base'], 0.60)}" if g else f"#{p['mantle']}",
+        "raised": f"#{a(p['surface'], 0.60)}" if g else f"#{p['surface']}",
+        "text": f"#{p['text']}", "subtext": f"#{p['subtext']}",
+        "ember": f"#{p['ember']}", "gold": f"#{p['gold']}", "red": f"#{p['red']}",
+        "edge": f"#{a(p['text'], 0.08)}" if g else f"#{p['surface']}",
+        "ember-15": f"#{a(p['ember'], 0.15)}",
+        "ember-25": f"#{a(p['ember'], 0.25)}",
+        "ember-33": f"#{a(p['ember'], 0.33)}",
+    }
+    body = "\n".join(f"    {k + ':':<10} {val};" for k, val in v.items())
+    return f"/* {HEADER} */\n* {{\n{body}\n}}\n"
+
+
+def lua(p):
+    body = "\n".join(f'    {r:<8} = "{p[r]}",' for r in ROLES)
+    return f"""-- {HEADER}
+-- Hex strings without '#', so they can be dropped into rgb()/rgba().
+local C = {{
+{body}
+}}
+
+function C.rgba(hex, alpha)
+    return string.format("rgba(%s%02x)", hex, math.floor(alpha * 255 + 0.5))
+end
+
+return C
+"""
+
+
+def alacritty(p):
+    n = p["ansi"]
+    x = lambda h: f'"0x{h.upper()}"'
+    return f"""# {HEADER}
+[colors.primary]
+background = {x(p['base'])}
+foreground = {x(p['text'])}
+
+[colors.cursor]
+text = {x(p['base'])}
+cursor = {x(p['ember'])}
+
+[colors.selection]
+text = {x(p['base'])}
+background = {x(p['ember'])}
+
+[colors.normal]
+black = {x(p['surface'])}
+red = {x(n['red'])}
+green = {x(n['green'])}
+yellow = {x(n['yellow'])}
+blue = {x(n['blue'])}
+magenta = {x(n['magenta'])}
+cyan = {x(n['cyan'])}
+white = {x(p['text'])}
+
+[colors.bright]
+black = {x(p['ash'])}
+red = {x(n['bright_red'])}
+green = {x(n['bright_green'])}
+yellow = {x(n['bright_yellow'])}
+blue = {x(n['bright_blue'])}
+magenta = {x(n['bright_magenta'])}
+cyan = {x(n['bright_cyan'])}
+white = {x(n['bright_white'])}
+"""
+
+
+def starship_palette(p):
+    n = p["ansi"]
+    items = [("base", p["base"]), ("surface", p["surface"]), ("ash", p["ash"]),
+             ("sand", p["sand"]), ("amber", p["ember"]), ("bronze", p["bronze"]),
+             ("fg", p["text"]), ("red", p["red"]), ("orange", n["orange"]),
+             ("gold", p["gold"]), ("sage", p["sage"]), ("teal", n["cyan"]),
+             ("blue", n["blue"]), ("rose", p["rose"])]
+    return "[palettes.ember]\n" + "".join(f'{k:<7} = "#{v.upper()}"\n' for k, v in items)
+
+
+def render_template(src, p):
+    """{{role}} -> rrggbb ; {{role/80}} -> rrggbb80"""
+    def sub(m):
+        role, alpha = m.group(1), m.group(2)
+        if not isinstance(p.get(role), str):
+            return m.group(0)          # unknown token: leave as is
+        return p[role] + (alpha or "")
+    src = "".join(l for l in src.splitlines(True) if not l.startswith("#tpl:"))
+    return f"# {HEADER}\n" + re.sub(r"\{\{(\w+)(?:/([0-9a-fA-F]{2}))?\}\}", sub, src)
+
+
+STARSHIP_OUT = CACHE / "hotaru" / "starship.toml"
+
+
+def write_starship(p):
+    """Recoloured copy of ~/.config/starship.toml; fish points STARSHIP_CONFIG at it
+    (~/.config/fish/conf.d/hotaru.fish), so the tracked file is never touched."""
+    f = CFG / "starship.toml"
+    if not f.exists():
+        return
+    s = f.read_text()
+    new = re.sub(r"\[palettes\.ember\]\n(?:[^\[\n].*\n|\n(?=[a-z]))*", starship_palette(p), s, count=1)
+    write(STARSHIP_OUT, f"# {HEADER}\n" + new)
+
+
+def waybar_include(p):
+    """Waybar merges this into config.jsonc ("include"); keys here are absent there."""
+    dot = f"<span foreground='#{p['red']}'><sup></sup></span>"
+    span = lambda r, body, bold=False: (f"<span color='#{p[r]}'>" + ("<b>" if bold else "")
+                                         + body + ("</b>" if bold else "") + "</span>")
+    cfg = {
+        "clock": {"calendar": {"format": {
+            "months": span("ember", "{}", True),
+            "days": span("text", "{}"),
+            "weeks": span("subtext", "W{}"),
+            "weekdays": span("sand", "{}", True),
+            "today": f"<span color='#{p['base']}' background='#{p['ember']}'><b>{{}}</b></span>",
+        }}},
+        "custom/notifications": {"format-icons": {
+            "notification": "󰂚" + dot, "none": "󰂚",
+            "dnd-notification": "󰂛" + dot, "dnd-none": "󰂛",
+            "inhibited-notification": "󰂚" + dot, "inhibited-none": "󰂚",
+            "dnd-inhibited-notification": "󰂛" + dot, "dnd-inhibited-none": "󰂛",
+        }},
+    }
+    return f"// {HEADER}\n" + json.dumps(cfg, indent=4, ensure_ascii=False) + "\n"
+
+
+def apply(pal):
+    write(CFG / "hypr" / "ember" / "colors.lua", lua(pal))
+    for app in ("waybar", "swaync", "wlogout"):
+        write(CFG / app / "colors.css", gtk_css(pal))
+    write(CFG / "rofi" / "colors.rasi", rasi(pal))
+    write(CFG / "alacritty" / "colors.toml", alacritty(pal))
+    tpl = TEMPLATES / "hyprlock.conf"
+    if tpl.exists():
+        write(CFG / "hypr" / "hyprlock.conf", render_template(tpl.read_text(), pal))
+    write_starship(pal)
+    write(CFG / "waybar" / "colors.jsonc", waybar_include(pal))
+    write(PALETTE_OUT, json.dumps(pal, indent=2) + "\n")
+    reload_running()
+
+
+def reload_running():
+    def run(*cmd):
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        run("hyprctl", "reload")
+    run("pkill", "-SIGUSR2", "-x", "waybar")
+    run("swaync-client", "--reload-css")
+    # alacritty and rofi pick up their files by themselves
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "apply"
+    s = load_settings()
+    if cmd == "apply":
+        if "--wallpaper" in argv and not s["from_wallpaper"]:
+            return 0
+        pal = build_palette(s)
+        apply(pal)
+        print(f"hotaru-theme: applied {pal['label']} ({pal['source']}), accent #{pal['ember']}")
+    elif cmd == "palette":
+        print(json.dumps(build_palette(s), indent=2))
+    elif cmd == "presets":
+        for k, v in PRESETS.items():
+            print(f"{k}\t{v['label']}")
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

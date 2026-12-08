@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Hotaru Settings
+GenericName=Settings
+Comment=Colours, wallpaper and shortcuts of your Hotaru desktop
+Exec=/home/lukas/.local/bin/hotaru-settings
+Icon=hotaru
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=hotaru;theme;colour;color;accent;wallpaper;palette;settings;
+StartupWMClass=dev.hotaru.Settings

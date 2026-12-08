@@ -25,7 +25,8 @@ b(M .. " + SHIFT + C",   exec("hyprpicker -a"),                  { desc = "Colou
 b(M .. " + SHIFT + B",   exec("pkill -SIGUSR1 waybar"),          { desc = "Toggle bar" })
 b(M .. " + W",           exec(S .. "wallpaper.sh random"),       { desc = "Random wallpaper" })
 b(M .. " + SHIFT + W",   exec(S .. "wallpaper.sh pick"),         { desc = "Pick wallpaper" })
-b(M .. " + F1",          exec(S .. "keybinds.sh"),               { desc = "Show keybinds" })
+b(M .. " + H",           exec(S .. "keybinds.sh"),               { desc = "Show keybinds (help)" })
+b(M .. " + I",           exec(os.getenv("HOME") .. "/.local/bin/hotaru-settings"), { desc = "Hotaru Settings" })
 
 -- Glass: cycle blur variants live to compare them
 b(M .. " + ALT + G",         function() look.cycle_blur(1)  end, { desc = "Next blur variant" })

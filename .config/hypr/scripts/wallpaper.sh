@@ -19,12 +19,14 @@ apply() {
         --transition-duration 1.2 --transition-fps 144 \
         --transition-bezier .16,1,.3,1
     printf '%s\n' "$1" > "$STATE"
+    # Hotaru: recolour the desktop from the new wallpaper (no-op if that's off in settings)
+    [[ ${2:-} == restore ]] || "$HOME/.local/bin/hotaru-theme" apply --wallpaper >/dev/null 2>&1 &
 }
 
 list() { find -L "$WALLDIR" -path '*/.*' -prune -o -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' -o -iname '*.gif' \) -print; }
 
 case "${1:-restore}" in
-    restore) apply "$(cat "$STATE" 2>/dev/null || echo "$DEFAULT")" ;;
+    restore) apply "$(cat "$STATE" 2>/dev/null || echo "$DEFAULT")" restore ;;
     random)  apply "$(list | shuf -n1)" ;;
     pick)
         choice=$(list | sort | while read -r f; do printf '%s\0icon\x1f%s\n' "$(basename "$f")" "$f"; done \

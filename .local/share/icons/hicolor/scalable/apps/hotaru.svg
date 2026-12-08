@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Hotaru 蛍: a firefly's glow -->
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#fff6d8"/>
+      <stop offset=".25" stop-color="#e0b050"/>
+      <stop offset=".6" stop-color="#d0a06a" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#d0a06a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#121117"/>
+  <circle cx="64" cy="70" r="46" fill="url(#glow)"/>
+  <circle cx="64" cy="70" r="9" fill="#fff6d8"/>
+  <path d="M64 61 C52 44 34 42 30 52 C27 60 44 64 58 63 Z" fill="#e6dfcb" opacity=".55"/>
+  <path d="M64 61 C76 44 94 42 98 52 C101 60 84 64 70 63 Z" fill="#e6dfcb" opacity=".55"/>
+  <circle cx="64" cy="52" r="5" fill="#1e1c24"/>
+  <path d="M61 48 L54 36 M67 48 L74 36" stroke="#1e1c24" stroke-width="2.5" stroke-linecap="round"/>
+</svg>
