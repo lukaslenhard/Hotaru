@@ -13,6 +13,11 @@ Close with Esc or by clicking anywhere outside the panel.
 import os
 import sys
 
+# GTK >= 4.24 attaches an (empty) ext-background-effect to every surface, and
+# Hyprland then lets that override its own blur rule -> no glass. Hide the
+# protocol so the "glass-hotaru-flyout" layer rule applies.
+os.environ.setdefault("GDK_WAYLAND_DISABLE", "ext_background_effect_manager_v1")
+
 # gtk4-layer-shell must be loaded before libwayland-client
 _LS = "/usr/lib/libgtk4-layer-shell.so"
 if os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):

@@ -12,6 +12,10 @@ hl.env("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
 
 -- GTK / Electron / Firefox on Wayland
 hl.env("GDK_BACKEND", "wayland,x11,*")
+-- GTK >= 4.24 sends an empty ext-background-effect for every surface, which
+-- makes Hyprland skip its blur rules -> GTK4 apps/popups (swaync, Hotaru
+-- flyouts and settings) would never get glass. Let Hyprland's rules decide.
+hl.env("GDK_WAYLAND_DISABLE", "ext_background_effect_manager_v1")
 hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")
 hl.env("MOZ_ENABLE_WAYLAND", "1")
 
