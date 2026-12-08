@@ -1,0 +1,5 @@
+# Hotaru: make sure normal images use glycin, not LibreSprite (which fails in the sandbox).
+[Thumbnailer Entry]
+TryExec=/usr/bin/glycin-thumbnailer
+Exec=/usr/bin/glycin-thumbnailer --input %u --output %o --size %s
+MimeType=image/apng;image/bmp;image/gif;image/jp2;image/jpeg;image/png;image/qoi;image/tiff;image/vnd.microsoft.icon;image/webp;image/x-dds;image/x-exr;image/x-jp2-codestream;image/x-portable-anymap;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/x-tga;image/x-win-bitmap;image/x-xbitmap;image/x-xpixmap;

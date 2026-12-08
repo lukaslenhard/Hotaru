@@ -2,7 +2,7 @@ local look = require("ember.look")
 local S    = os.getenv("HOME") .. "/.config/hypr/scripts/"
 
 local terminal = "alacritty"
-local files    = "dolphin"
+local files    = "nautilus --new-window"
 local browser  = "zen-browser"
 local launcher = "rofi -show drun"
 
