@@ -130,9 +130,29 @@ def write_user_lua(desk):
     if hypr:
         parts.append("hl.config(" + lua_table(nest(hypr)) + ")\n")
     for name, m in sorted(desk.get("monitors", {}).items()):
-        spec = {"output": name, "mode": m["mode"], "position": m["position"], "scale": m["scale"]}
+        spec = {"output": name, **m}
         parts.append("hl.monitor(" + lua_table(spec) + ")\n")
     USER_LUA.write_text("\n".join(parts))
+
+
+def edid_hdr(output):
+    """True if the monitor's EDID carries a CTA-861 HDR static metadata block."""
+    for edid in Path("/sys/class/drm").glob(f"card*-{output}/edid"):
+        try:
+            e = edid.read_bytes()
+        except OSError:
+            continue
+        for i in range(128, len(e), 128):
+            b = e[i:i + 128]
+            if len(b) < 4 or b[0] != 2:
+                continue
+            j = 4
+            while j < b[2]:
+                tag, ln = b[j] >> 5, b[j] & 31
+                if tag == 7 and ln and b[j + 1] == 6:
+                    return True
+                j += ln + 1
+    return False
 
 
 # ── app-wide CSS: the settings app wears the current Hotaru palette ────────
@@ -723,6 +743,7 @@ class HotaruWindow(Adw.ApplicationWindow):
 
     # ── displays ─────────────────────────────────────────────────────────
     SCALES = [1.0, 1.25, 1.5, 1.75, 2.0]
+    DISPLAY_KEYS = ["misc.vrr", "general.allow_tearing"]
 
     def page_displays(self):
         page = Adw.PreferencesPage()
@@ -731,42 +752,31 @@ class HotaruWindow(Adw.ApplicationWindow):
         except ValueError:
             mons = []
         self.monitors = {m["name"]: m for m in mons}
-        intro = Adw.PreferencesGroup(
-            description="Changes ask for confirmation and undo themselves after 15 seconds "
-                        "if you don't keep them, in case a mode doesn't work.")
-        page.add(intro)
-        for m in sorted(mons, key=lambda m: m["x"]):
-            g = Adw.PreferencesGroup(title=m["name"],
-                                     description=f"{m.get('make', '')} {m.get('model', '')}".strip())
-            modes = []
-            for md in m.get("availableModes", []):
-                md = md.removesuffix("Hz")
-                if md not in modes:
-                    modes.append(md)
-            cur = f"{m['width']}x{m['height']}@{m['refreshRate']:.2f}"
-            cur = min(modes, key=lambda md: self._mode_distance(md, m)) if modes else cur
-            mode_row = Adw.ComboRow(title="Resolution and refresh rate",
-                                    model=Gtk.StringList.new([self._mode_label(md) for md in modes]))
-            mode_row.set_selected(modes.index(cur) if cur in modes else 0)
-            scale_row = Adw.ComboRow(title="Scale", model=Gtk.StringList.new(
-                [f"{int(s * 100)} %" for s in self.SCALES]))
-            sc = min(self.SCALES, key=lambda s: abs(s - m["scale"]))
-            scale_row.set_selected(self.SCALES.index(sc))
 
-            def changed(*_a, name=m["name"], mr=mode_row, sr=scale_row, modes=modes):
-                if self._loading:
-                    return
-                self.apply_monitor(name, modes[mr.get_selected()], self.SCALES[sr.get_selected()])
-            mode_row.connect("notify::selected", changed)
-            scale_row.connect("notify::selected", changed)
-            g.add(mode_row)
-            g.add(scale_row)
-            page.add(g)
+        v = hypr_read(self.DISPLAY_KEYS)
+        g = Adw.PreferencesGroup(title="FreeSync and tearing")
+        g.add(self.h_combo(v, "misc.vrr", "FreeSync / VRR",
+                           [(0, "Off"), (1, "Always on"), (2, "Fullscreen apps"),
+                            (3, "Fullscreen games and videos")],
+                           "Lets the monitor follow the game's frame rate: no tearing, no stutter"))
+        g.add(self.h_switch(v, "general.allow_tearing", "Allow tearing in games",
+                            "Lowest input latency for games that ask for it"))
+        page.add(g)
+
+        page.add(Adw.PreferencesGroup(
+            description="Resolution, scale, HDR and colour depth ask for confirmation and undo "
+                        "themselves after 15 seconds if you don't keep them."))
+        for m in sorted(mons, key=lambda m: m["x"]):
+            page.add(self.monitor_group(m))
+
         b = Gtk.Button(label="Reset to defaults", halign=Gtk.Align.CENTER, margin_top=6,
                        css_classes=["pill"])
 
         def reset(*_):
             self.desk.pop("monitors", None)
+            for k in self.DISPLAY_KEYS:
+                self.desk.get("hypr", {}).pop(k, None)
+            DESKTOP.parent.mkdir(parents=True, exist_ok=True)
             DESKTOP.write_text(json.dumps(self.desk, indent=2) + "\n")
             write_user_lua(self.desk)
             sh("hyprctl", "reload")
@@ -777,6 +787,86 @@ class HotaruWindow(Adw.ApplicationWindow):
         gb.add(b)
         page.add(gb)
         return page
+
+    def monitor_state(self, m):
+        """Current settings of one monitor: saved override, else what it runs right now."""
+        saved = self.desk.get("monitors", {}).get(m["name"], {})
+        st = {"mode": f"{m['width']}x{m['height']}@{m['refreshRate']:.2f}",
+              "scale": m["scale"],
+              "cm": "hdr" if m.get("colorManagementPreset", "").startswith("hdr") else "srgb",
+              "bitdepth": 10 if "2101010" in m.get("currentFormat", "") else 8,
+              "sdrbrightness": m.get("sdrBrightness", 1.0),
+              "sdrsaturation": m.get("sdrSaturation", 1.0)}
+        st.update({k: saved[k] for k in st if k in saved})
+        return st
+
+    def monitor_group(self, m):
+        name = m["name"]
+        st = self.monitor_state(m)
+        hdr_ok = edid_hdr(name)
+        g = Adw.PreferencesGroup(title=name, description=f"{m.get('make', '')} "
+                                 f"{m.get('model', '')}".strip() + ("  ·  HDR capable" if hdr_ok else ""))
+        modes = []
+        for md in m.get("availableModes", []):
+            md = md.removesuffix("Hz")
+            if md not in modes:
+                modes.append(md)
+        cur = min(modes, key=lambda md: self._mode_distance(md, m)) if modes else st["mode"]
+        mode_row = Adw.ComboRow(title="Resolution and refresh rate",
+                                model=Gtk.StringList.new([self._mode_label(md) for md in modes]))
+        mode_row.set_selected(modes.index(cur) if cur in modes else 0)
+        mode_row.connect("notify::selected", lambda w, _: self._loading or self.apply_monitor(
+            name, mode=modes[w.get_selected()]))
+        g.add(mode_row)
+
+        scale_row = Adw.ComboRow(title="Scale", model=Gtk.StringList.new(
+            [f"{int(sc * 100)} %" for sc in self.SCALES]))
+        scale_row.set_selected(self.SCALES.index(min(self.SCALES, key=lambda sc: abs(sc - st["scale"]))))
+        scale_row.connect("notify::selected", lambda w, _: self._loading or self.apply_monitor(
+            name, scale=self.SCALES[w.get_selected()]))
+        g.add(scale_row)
+
+        hdr = Adw.SwitchRow(title="HDR", subtitle="High dynamic range for HDR games and videos"
+                            if hdr_ok else "This monitor doesn't report HDR support")
+        hdr.set_active(st["cm"] == "hdr")
+        hdr.set_sensitive(hdr_ok or st["cm"] == "hdr")
+        g.add(hdr)
+
+        bits = Adw.SwitchRow(title="10-bit colour", subtitle="Smoother gradients; HDR turns it on")
+        bits.set_active(st["bitdepth"] == 10)
+        g.add(bits)
+
+        bright = Adw.SpinRow.new_with_range(0.5, 3.0, 0.05)
+        bright.set_title("SDR brightness in HDR")
+        bright.set_subtitle("How bright normal (non-HDR) windows look while HDR is on")
+        bright.set_digits(2)
+        bright.set_value(float(st["sdrbrightness"]))
+        sat = Adw.SpinRow.new_with_range(0.5, 1.5, 0.05)
+        sat.set_title("SDR saturation in HDR")
+        sat.set_digits(2)
+        sat.set_value(float(st["sdrsaturation"]))
+        for r in (bright, sat):
+            r.set_visible(st["cm"] == "hdr")
+            g.add(r)
+
+        def on_hdr(w, _):
+            if self._loading:
+                return
+            on = w.get_active()
+            bright.set_visible(on)
+            sat.set_visible(on)
+            changes = {"cm": "hdr" if on else "srgb"}
+            if on:
+                changes["bitdepth"] = 10
+            self.apply_monitor(name, **changes)
+        hdr.connect("notify::active", on_hdr)
+        bits.connect("notify::active", lambda w, _: self._loading or self.apply_monitor(
+            name, bitdepth=10 if w.get_active() else 8))
+        bright.connect("notify::value", lambda w, _: self._loading or self.apply_monitor(
+            name, confirm=False, sdrbrightness=round(w.get_value(), 2)))
+        sat.connect("notify::value", lambda w, _: self._loading or self.apply_monitor(
+            name, confirm=False, sdrsaturation=round(w.get_value(), 2)))
+        return g
 
     @staticmethod
     def _mode_distance(md, m):
@@ -795,36 +885,47 @@ class HotaruWindow(Adw.ApplicationWindow):
         except ValueError:
             return md
 
-    def monitor_specs(self, overrides):
-        """Lay monitors out left to right (keeping their order) with the new sizes."""
+    def monitor_specs(self, saved):
+        """Full spec for every monitor, laid out left to right (keeping their order)."""
         specs, x = {}, 0
         for m in sorted(self.monitors.values(), key=lambda m: m["x"]):
-            o = overrides.get(m["name"])
-            mode = o["mode"] if o else f"{m['width']}x{m['height']}@{m['refreshRate']:.2f}"
-            scale = o["scale"] if o else m["scale"]
-            w = int(mode.split("x")[0])
-            specs[m["name"]] = {"mode": mode, "position": f"{x}x{m['y']}", "scale": scale}
-            x += round(w / scale)
+            st = self.monitor_state(m)
+            st.update(saved.get(m["name"], {}))
+            st.pop("position", None)
+            w = int(st["mode"].split("x")[0])
+            specs[m["name"]] = {"mode": st["mode"], "position": f"{x}x{m['y']}", **{
+                k: st[k] for k in ("scale", "cm", "bitdepth", "sdrbrightness", "sdrsaturation")}}
+            x += round(w / st["scale"])
         return specs
 
-    def apply_monitor(self, name, mode, scale):
-        before = dict(self.desk.get("monitors", {}))
-        wanted = dict(before)
-        wanted[name] = {"mode": mode, "scale": scale}
+    def apply_monitor(self, name, confirm=True, **changes):
+        before = {n: dict(sp) for n, sp in self.desk.get("monitors", {}).items()}
+        prev_specs = self.monitor_specs(before)
+        wanted = {n: dict(sp) for n, sp in before.items()}
+        wanted.setdefault(name, {}).update(changes)
         specs = self.monitor_specs(wanted)
 
         def push(specs_):
             for n, sp in specs_.items():
-                sh("hyprctl", "eval", "hl.monitor(" + lua_table({"output": n, **sp}) + ")")
+                out = sh("hyprctl", "eval", "hl.monitor(" + lua_table({"output": n, **sp}) + ")")
+                if out and out != "ok":
+                    self.toast(out.splitlines()[-1][:120])
 
-        prev_specs = self.monitor_specs(before)
+        def keep():
+            self.desk["monitors"] = specs
+            self.save_desk()
+
         push(specs)
+        if not confirm:
+            keep()
+            return
         dlg = Adw.AlertDialog(heading="Keep these display settings?",
                               body="Reverting in 15 seconds.")
         dlg.add_response("revert", "Revert")
         dlg.add_response("keep", "Keep")
         dlg.set_response_appearance("keep", Adw.ResponseAppearance.SUGGESTED)
         dlg.set_default_response("revert")
+        dlg.set_close_response("revert")
         left = [15]
 
         def tick():
@@ -837,10 +938,10 @@ class HotaruWindow(Adw.ApplicationWindow):
         src = GLib.timeout_add(1000, tick)
 
         def done(_d, response):
-            GLib.source_remove(src) if left[0] > 0 else None
+            if left[0] > 0:
+                GLib.source_remove(src)
             if response == "keep":
-                self.desk["monitors"] = specs
-                self.save_desk()
+                keep()
                 self.toast("Display settings saved")
             else:
                 push(prev_specs)
@@ -849,7 +950,6 @@ class HotaruWindow(Adw.ApplicationWindow):
         dlg.present(self)
 
     # ── power ────────────────────────────────────────────────────────────
-    POWER_KEYS = ["misc.vrr", "general.allow_tearing"]
     IDLE_CHOICES = [(0, "Never"), (1, "1 minute"), (2, "2 minutes"), (5, "5 minutes"),
                     (10, "10 minutes"), (15, "15 minutes"), (20, "20 minutes"),
                     (30, "30 minutes"), (60, "1 hour"), (120, "2 hours")]
@@ -909,7 +1009,6 @@ class HotaruWindow(Adw.ApplicationWindow):
             g.add(r)
         page.add(g)
 
-        v = hypr_read(self.POWER_KEYS)
         g = Adw.PreferencesGroup(title="Gaming")
         auto = Adw.SwitchRow(title="Performance mode while gaming",
                              subtitle="Switch to Performance when a game window opens, "
@@ -922,11 +1021,7 @@ class HotaruWindow(Adw.ApplicationWindow):
                 self.save_desk()
         auto.connect("notify::active", on_auto)
         g.add(auto)
-        g.add(self.h_combo(v, "misc.vrr", "Variable refresh rate (FreeSync)",
-                           [(0, "Off"), (1, "Always"), (2, "Fullscreen apps"),
-                            (3, "Fullscreen games and videos")]))
-        g.add(self.h_switch(v, "general.allow_tearing", "Allow tearing in games",
-                            "Lowest input latency; frames may tear above the refresh rate"))
+        g.add(Adw.ActionRow(title="FreeSync, tearing and HDR", subtitle="On the Displays page"))
         page.add(g)
 
         idle = self.idle_current()
@@ -954,7 +1049,6 @@ class HotaruWindow(Adw.ApplicationWindow):
         idle_row("screen_off", "Turn screens off after")
         idle_row("suspend", "Suspend after")
         page.add(g)
-        page.add(self.reset_button(self.POWER_KEYS, "power"))
         return page
 
     # ── terminal ─────────────────────────────────────────────────────────
