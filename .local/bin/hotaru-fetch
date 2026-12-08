@@ -4,6 +4,7 @@
 Logo + big "HOTARU" title centred on top, system info flowing across the
 whole terminal width in columns underneath. Colours come from the current
 Hotaru palette (~/.cache/hotaru/palette.json); the info itself from fastfetch.
+Set HOTARU_FETCH_PRIVATE=1 to leave out user@host and the local IP (screenshots).
 """
 import json
 import os
@@ -142,7 +143,11 @@ def info():
         base = SHORT.get(base, base)
         sub = k[len(base):].strip() if k.startswith(base) else ""
         items.append((base, sub.strip("() "), v))
-    return head, fix_shell(items)
+    items = fix_shell(items)
+    if os.environ.get("HOTARU_FETCH_PRIVATE"):          # for screenshots: no user@host / IPs
+        head = ""
+        items = [it for it in items if it[0] != "Local IP"]
+    return head, items
 
 
 def fix_shell(items):

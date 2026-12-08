@@ -1,63 +1,118 @@
-# dotfiles
+<div align="center">
 
-My CachyOS + KDE Plasma setup, themed around **Ember**: a warm, dark amber palette
-used across the desktop, the terminal and the prompt.
+# 蛍 Hotaru
 
-| Colour | Hex | Used for |
-|---|---|---|
-| Background | `#0B0A0F` | terminal background |
-| Surface | `#1E1C24` | panels, prompt pills |
-| Foreground | `#E6DFCB` | text |
-| Amber | `#D0A06A` | accent, cursor, focus, selection |
-| Red / Green / Gold | `#D0685A` / `#9DB07A` / `#E0B050` | errors, success, warnings |
+**A firefly-themed CachyOS desktop on Hyprland, where the whole system takes its colours from your wallpaper.**
+
+![Hotaru desktop](.github/screenshots/desktop.jpg)
+
+</div>
+
+Hotaru (蛍, *firefly*) is my own CachyOS edition: Hyprland with a glassy, dark
+look, a few small native tools that tie it together, and one palette that runs
+through everything: the bar, the launcher, notifications, the terminal,
+the prompt, the lock screen, GTK and Qt apps, even btop. Change the
+wallpaper and the whole desktop recolours itself.
+
+<div align="center">
+
+![The palette follows the wallpaper](.github/screenshots/palettes.png)
+
+*Same bar, four wallpapers: the accent is picked from the image.*
+
+</div>
+
+## Screenshots
+
+| Terminal greeting | Launcher |
+|---|---|
+| ![Terminal with hotaru-fetch](.github/screenshots/terminal.jpg) | ![Rofi launcher](.github/screenshots/launcher.jpg) |
+| **Hotaru Settings** | |
+| ![Hotaru Settings app](.github/screenshots/settings.jpg) | |
+
+## Features
+
+- **Colours from the wallpaper:** `hotaru-theme` builds a palette from the
+  current wallpaper (Material You, via matugen) or from a preset, and writes it
+  into every app's config, then live-reloads them. Four hand-made presets:
+  Kohaku 琥珀, Sakura 桜, Matcha 抹茶, Ai 藍.
+- **Glass:** blurred, translucent panels and popups (Hyprland acrylic blur),
+  with a matte, solid bar.
+- **Hotaru Settings** (`Super + I`): a small GTK4/libadwaita app to pick the
+  palette, colour style, presets, accent, glass on/off and wallpaper, plus a
+  searchable list of every shortcut.
+- **Bar flyouts:** click the volume, Bluetooth or network icon for a native
+  panel with real switches and sliders: per-app volume, output switching,
+  pairing, Wi-Fi with an inline password field, VPNs.
+- **Terminal greeting:** `hotaru-fetch` centres the logo and a big 蛍 and spreads
+  the system info across the full width of the terminal.
+- **Wallpaper picker** (`Super + Shift + W`): a big-preview grid. A set of
+  free night-time wallpapers (fireflies, torii, Kyoto lanterns, night sakura)
+  goes in `~/Pictures/Wallpapers/Hotaru`.
+- **No F-keys needed:** every shortcut works on a 60 % keyboard.
+
+## Shortcuts
+
+`Super + H` shows all of them. The main ones:
+
+| Keys | Action | Keys | Action |
+|---|---|---|---|
+| `Super + Return` | Terminal | `Super + I` | Hotaru Settings |
+| `Super + Space` | App launcher | `Super + W` | Random wallpaper |
+| `Super + R` | Run command | `Super + Shift + W` | Pick wallpaper |
+| `Super + Tab` | Window switcher | `Super + V` | Clipboard history |
+| `Super + E` | Files | `Super + N` | Notification centre |
+| `Super + B` | Browser | `Super + Shift + C` | Colour picker |
+| `Super + L` | Lock | `Super + X` | Power menu |
+| `Super + Q` | Close window | `Super + F` | Fullscreen |
+| `Super + T` | Toggle floating | `Super + S` | Scratchpad |
+| `Super + 1…0` | Workspace | `Super + Shift + 1…0` | Move window to workspace |
+| `Super + Alt + G` | Next blur style | `Super + Shift + B` | Toggle bar |
 
 ## What's in here
 
 | Path | What |
 |---|---|
-| `.local/share/plasma/look-and-feel/Ember` | Global theme (ties everything together) |
-| `.local/share/plasma/desktoptheme/Ember` | Plasma style: panels, widgets, dialogs |
-| `.local/share/aurorae/themes/Ember` | Window decorations |
-| `.local/share/color-schemes/Ember.colors` | KDE colour scheme |
-| `.config/kdeglobals`, `kwinrc`, `kwinrulesrc`, `kdedefaults/` | KDE / KWin settings (blur, rules, defaults) |
-| `.config/gtk-3.0/settings.ini` | GTK apps |
-| `.config/alacritty/alacritty.toml` | Terminal: Ember colours, transparency + blur |
-| `.config/xdg-terminals.list` | Alacritty as default terminal |
-| `.config/fish/` | Shell config, `dotfiles` helper, fastfetch resize hook |
-| `.config/starship.toml` | Two-line Ember "pill" prompt |
-| `.config/fastfetch/` | fastfetch with a 3D CachyOS logo (`make-3d-logo.py` renders it) |
-| `.config/Code - OSS/User/settings.json` | VS Code (OSS) settings |
-| `.config/Code - OSS/ember-theme/` | Ember VS Code theme (UI + syntax), local extension |
-| `.bashrc`, `.zshrc` | Fallback shells |
+| `.config/hypr/` | Hyprland (Lua config, split by topic under `ember/`), hypridle, wallpaper and helper scripts |
+| `.config/waybar/` | The bar |
+| `.config/rofi/` | Launcher, window switcher, clipboard and wallpaper picker |
+| `.config/swaync/`, `.config/wlogout/` | Notifications and power menu |
+| `.config/alacritty/`, `.config/fish/`, `.config/starship.toml` | Terminal, shell, prompt |
+| `.config/hotaru/` | Hotaru settings, templates (lock screen, logo) and the `os-release` hook |
+| `.config/environment.d/` | Session environment (GTK glass fix) |
+| `.local/bin/hotaru-theme` | Palette engine: wallpaper → colours → every app |
+| `.local/bin/hotaru-settings` | The settings app |
+| `.local/bin/hotaru-flyout` | Bar flyouts for sound, Bluetooth and network |
+| `.local/bin/hotaru-fetch` | Terminal greeting (`HOTARU_FETCH_PRIVATE=1` hides user, host and IP) |
+| `.local/bin/hotaru-btop` | Floating btop, opened by clicking the temperatures |
+| `.config/kde*`, `.local/share/plasma`, `.config/Code - OSS/` | The older KDE Plasma "Ember" theme and VS Code theme, still usable as a second session |
 
-### Prompt
-
-```
-╭─  ~/projects/foo    main !1   1.90   3s            ✘ 1   21:42
-╰─❯
-```
-
-Amber pill = path, dark pill = git (only inside repos), language versions only
-inside projects, command duration over 2s; exit code, user@host (SSH/root only)
-and time on the right.
+Generated colour files (`colors.css`, `colors.rasi`, `hyprlock.conf`, …) are not
+tracked: `hotaru-theme apply` writes them.
 
 ## Requirements
 
+On CachyOS:
+
 ```sh
-sudo pacman -S alacritty fish starship eza fastfetch chafa xdg-terminal-exec
-yay -S kwin-effects-better-blur-dx
+sudo pacman -S hyprland hyprlock hypridle hyprpolkitagent hyprshot hyprpicker \
+    waybar rofi swaync wlogout awww matugen cliphist wl-clipboard \
+    alacritty fish starship fastfetch chafa btop pavucontrol bluez-utils \
+    gtk4-layer-shell python-gobject libadwaita python-pillow librsvg \
+    noto-fonts-cjk ttf-meslo-nerd
 ```
 
-Plus any Nerd Font for the icons (font fallback is enough; the terminal itself
-uses `monospace`).
+To make the system call itself Hotaru (`/etc/os-release`, survives updates):
+
+```sh
+sudo install -m 644 ~/.config/hotaru/system/zz-hotaru-os-release.hook /etc/pacman.d/hooks/
+```
 
 ## How it works
 
 A bare git repo in `~/.dotfiles` with `$HOME` as the work tree, so files stay
 where they belong: no symlinks, no install script. Untracked files are hidden
 (`status.showUntrackedFiles no`), so only files you explicitly `add` are tracked.
-
-### Daily use (fish)
 
 ```fish
 dotfiles status
@@ -76,9 +131,19 @@ git clone --bare <repo-url> ~/.dotfiles
 alias dotfiles='git --git-dir=$HOME/.dotfiles --work-tree=$HOME'
 dotfiles checkout            # move conflicting files away first if it complains
 dotfiles config status.showUntrackedFiles no
+hotaru-theme apply           # generate all colour files
 ```
 
-Install the VS Code theme with `python3 ~/.config/Code\ -\ OSS/ember-theme/install.py`.
+Then log in to the Hyprland session.
 
-Then log out and back in, and pick **Ember** under
-*System Settings → Colours & Themes → Global Theme*.
+## Credits
+
+Wallpapers in the screenshots, from Wikimedia Commons:
+
+- Night sakura and train: [*Itabu-Station illumination Cherry-Blossoms*](https://commons.wikimedia.org/wiki/File:Itabu-Station_illumination_Cherry-Blossoms.jpg) by MaedaAkihiko, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0)
+- Milky Way: [*Milky Way - View from Mt. Chōgatake*](https://commons.wikimedia.org/wiki/File:Milky_Way_-_View_from_Mt._Ch%C5%8Dgatake_-_29_July_2012.jpg) by Daisuke Tashiro, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0)
+- Fireflies: [*Lupines and Fireflies No. 4*](https://commons.wikimedia.org/wiki/File:Lupines_and_Fireflies_No._4_(14505155544).jpg) by Mike Lewinski, [CC BY 2.0](https://creativecommons.org/licenses/by/2.0)
+- Torii in the sea: [*Kamiiso no Torii at night*](https://commons.wikimedia.org/wiki/File:Kamiiso_no_Torii_at_night.jpg) by Benlisquare, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0)
+
+The screenshots contain these images and are shared under the same licences.
+Built on [CachyOS](https://cachyos.org) and [Hyprland](https://hyprland.org).
