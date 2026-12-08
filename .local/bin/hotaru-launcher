@@ -1,0 +1,48 @@
+#!/bin/bash
+# hotaru-launcher 蛍: the app launcher (SUPER+Space, the 蛍 button in the bar).
+#
+#   hotaru-launcher [apps|calc|emoji|web]
+#
+# One rofi window with four tabs (Ctrl+Tab / Shift+Ctrl+Tab or click to switch):
+#   apps   app grid, most-used first
+#   calc   live calculator (rofi-calc + qalc); Enter copies the result
+#   emoji  emoji search (rofi-emoji); Enter copies the emoji
+#   web    type, Enter: search the web in the default browser
+# Theme: ~/.config/rofi/launcher.rasi (colours follow hotaru-theme).
+
+# toggle: a second press closes it
+if pgrep -x rofi >/dev/null; then
+    pkill -x rofi
+    exit 0
+fi
+
+case "${1:-apps}" in
+    apps)  show=drun ;;
+    calc)  show=calc ;;
+    emoji) show=emoji ;;
+    web)   show=web ;;
+    *)     show=drun ;;
+esac
+
+hour=$(date +%-H)
+if   (( hour < 5 ));  then hello="おやすみ · good night"
+elif (( hour < 11 )); then hello="おはよう · good morning"
+elif (( hour < 18 )); then hello="こんにちは · good afternoon"
+else                       hello="こんばんは · good evening"
+fi
+mesg="<b>${hello}</b>   ·   $(LC_TIME=en_GB.UTF-8 date '+%A, %-d %B   ·   %H:%M')"
+
+exec rofi -show "$show" \
+    -modi "drun,calc,emoji,web:$HOME/.local/bin/hotaru-websearch" \
+    -theme launcher \
+    -mesg "$mesg" \
+    -display-drun "󰀻  apps" \
+    -display-calc "󰃬  calc" \
+    -display-emoji "󰞅  emoji" \
+    -display-web "󰖟  web" \
+    -drun-use-desktop-cache \
+    -calc-command "printf '%s' '{result}' | wl-copy" \
+    -no-show-match -no-sort -no-persist-history \
+    -hint-welcome "type maths, units or conversions: 2^16, 15% of 80, 5 ft to cm" \
+    -emoji-mode copy \
+    -emoji-format "{emoji}"

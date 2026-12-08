@@ -1,0 +1,67 @@
+/* ╭─ HOTARU 蛍 launcher ─ app grid on glass (hotaru-launcher) ─────╮
+   Builds on ember.rasi (colours from hotaru-theme). SUPER+R and SUPER+Tab
+   keep the plain list from ember.rasi. */
+@import "ember.rasi"
+
+window {
+    width:         940px;
+    border-radius: 26px;
+}
+
+mainbox {
+    padding:  22px 22px 18px 22px;
+    spacing:  16px;
+    children: [ message, inputbar, listview, mode-switcher ];
+}
+
+/* greeting line (-mesg) */
+message {
+    padding:          2px 6px 0 6px;
+    background-color: transparent;
+    border-radius:    0;
+}
+textbox { text-color: @subtext; font: "Noto Sans 11"; markup: true; }
+
+inputbar {
+    padding:       14px 18px;
+    border-radius: 16px;
+    children:      [ prompt, entry ];
+}
+prompt { font: "Noto Sans Bold 13"; }
+entry  { font: "Noto Sans 13"; placeholder: "type to search · Ctrl+Tab switches tabs"; }
+
+listview {
+    columns:      6;
+    lines:        3;
+    spacing:      10px;
+    fixed-height: true;
+    fixed-columns: true;
+    flow:         horizontal;
+}
+
+element {
+    orientation:   vertical;
+    padding:       16px 6px 12px 6px;
+    spacing:       10px;
+    border-radius: 18px;
+}
+element-icon {
+    size:             58px;
+    horizontal-align: 0.5;
+}
+element-text {
+    horizontal-align: 0.5;
+    font:             "Noto Sans 10.5";
+}
+element selected.normal {
+    background-color: @ember-15;
+    border:           1px;
+    border-color:     @ember-33;
+}
+
+mode-switcher { spacing: 10px; }
+button {
+    padding: 9px;
+    font:    "Noto Sans 11";
+    border-radius: 12px;
+}

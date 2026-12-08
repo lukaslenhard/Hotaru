@@ -4,7 +4,7 @@ local S    = os.getenv("HOME") .. "/.config/hypr/scripts/"
 local terminal = "alacritty"
 local files    = "nautilus --new-window"
 local browser  = "zen-browser"
-local launcher = "rofi -show drun"
+local launcher = os.getenv("HOME") .. "/.local/bin/hotaru-launcher"
 
 local M = "SUPER"
 local function b(keys, dsp, opts) hl.bind(keys, dsp, opts) end

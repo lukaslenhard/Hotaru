@@ -1,0 +1,15 @@
+#!/bin/bash
+# rofi script mode for hotaru-launcher's "web" tab: Enter searches the web.
+# Change ENGINE to taste ({q} is the url-encoded query).
+ENGINE="https://duckduckgo.com/?q={q}"
+
+if [[ -z "$1" ]]; then
+    printf '\0prompt\x1f󰖟  web\n'
+    printf '\0message\x1fType and press Enter to search the web\n'
+    printf '\0no-custom\x1ffalse\n'
+    exit 0
+fi
+
+q=$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote_plus(sys.argv[1]))' "$1")
+setsid -f xdg-open "${ENGINE//\{q\}/$q}" >/dev/null 2>&1
+exit 0
