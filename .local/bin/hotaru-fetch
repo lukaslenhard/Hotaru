@@ -18,15 +18,13 @@ PALETTE = HOME / ".cache/hotaru/palette.json"
 LOGO = HOME / ".cache/hotaru/logo.png"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
-# "ANSI Shadow"-style block letters: '█' is the face, everything else the shadow.
-FONT = {
-    "H": ["██╗  ██╗", "██║  ██║", "███████║", "██╔══██║", "██║  ██║", "╚═╝  ╚═╝"],
-    "O": [" ██████╗ ", "██╔═══██╗", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
-    "T": ["████████╗", "╚══██╔══╝", "   ██║   ", "   ██║   ", "   ██║   ", "   ╚═╝   "],
-    "A": [" █████╗ ", "██╔══██╗", "███████║", "██╔══██║", "██║  ██║", "╚═╝  ╚═╝"],
-    "R": ["██████╗ ", "██╔══██╗", "██████╔╝", "██╔══██╗", "██║  ██║", "╚═╝  ╚═╝"],
-    "U": ["██╗   ██╗", "██║   ██║", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
-}
+KANJI = "蛍"
+KANJI_FONTS = [  # (file, face index): first one that exists wins
+    ("/usr/share/fonts/noto-cjk/NotoSerifCJK-Black.ttc", 0),
+    ("/usr/share/fonts/noto-cjk/NotoSerifCJK-Bold.ttc", 0),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc", 0),
+]
+QUAD = " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█"   # index = TL 1 | TR 2 | BL 4 | BR 8
 
 MODULES = "title:os:kernel:uptime:packages:shell:wm:terminal:display:cpu:gpu:memory:disk:localip"
 ICONS = {  # Nerd Font Material Design icons, as escapes so they survive copy/paste
@@ -73,20 +71,40 @@ def pad(s, w):
     return s + " " * max(0, w - width(s))
 
 
-def title_lines(p, text="HOTARU"):
-    rows = ["".join(FONT[c][r] for c in text) for r in range(6)]
-    n = max(len(r) for r in rows)
-    shadow = fg(lerp(p["overlay"], p["subtext"], 0.35))
+def kanji_lines(p, rows):
+    """Draw KANJI `rows` lines tall with quadrant blocks, coloured like the palette."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return []
+    font_file = next(((f, i) for f, i in KANJI_FONTS if os.path.exists(f)), None)
+    if not font_file:
+        return []
+    py, cols = rows * 2, rows * 2          # cells are ~1:2, so 2*rows columns look square
+    px = cols * 2
+    S = 8                                  # supersample, then average down
+    big = py * S
+    img = Image.new("L", (big, big), 0)
+    font = ImageFont.truetype(font_file[0], int(big * 0.92), index=font_file[1])
+    d = ImageDraw.Draw(img)
+    l, t, r, b = d.textbbox((0, 0), KANJI, font=font)
+    d.text(((big - (r - l)) / 2 - l, (big - (b - t)) / 2 - t), KANJI, fill=255, font=font)
+    small = img.resize((px, py), Image.BOX)
+    on = lambda x, y: small.getpixel((x, y)) > 110
     out = []
-    for r in rows:
+    for cy in range(rows):
         line, cur = [], None
-        for i, ch in enumerate(r):
-            col = fg(lerp(p["ember"], p.get("rose", p["ember"]), i / max(1, n - 1))) if ch == "█" else shadow
-            if col != cur:
-                line.append(col)
-                cur = col
-            line.append(ch)
-        out.append("".join(line) + RESET)
+        for cx in range(cols):
+            bits = (on(2 * cx, 2 * cy) * 1 | on(2 * cx + 1, 2 * cy) * 2
+                    | on(2 * cx, 2 * cy + 1) * 4 | on(2 * cx + 1, 2 * cy + 1) * 8)
+            if bits:
+                t_ = (cx / max(1, cols - 1)) * 0.75 + (cy / max(1, rows - 1)) * 0.25
+                col = fg(lerp(p["ember"], p.get("rose", p["ember"]), t_))
+                if col != cur:
+                    line.append(col)
+                    cur = col
+            line.append(QUAD[bits])
+        out.append("".join(line).rstrip() + RESET)
     return out
 
 
@@ -146,11 +164,10 @@ def main():
     head, items = info()
 
     # ── header: logo | big title, centred as one block ─────────────────────
-    title = title_lines(p)
-    tw = width(title[0])
-    tagline = f"{dim}蛍  your own CachyOS{RESET}"
+    title = kanji_lines(p, 12) or [f"{acc}{BOLD}蛍 Hotaru{RESET}"]
+    tw = max(width(t) for t in title)
     who = f"{acc}{BOLD}{head}{RESET}" if head else ""
-    text_block = title + [""] + [tagline] + ([who] if who else [])
+    text_block = [pad(t, tw) for t in title] + ([""] + [who] if who else [])
 
     out = [""]
     if cols >= tw + 40:
@@ -165,7 +182,7 @@ def main():
         lg = logo + [""] * (hgt - len(logo))
         for i in range(hgt):
             t = tb[i]
-            if t and t in (tagline, who):           # centre small lines under the title
+            if t and t == who:                      # centre user@host under the kanji
                 t = " " * max(0, (tw - width(t)) // 2) + t
             out.append(left + pad(lg[i], lw) + " " * gap + t)
     elif cols >= tw + 2:
