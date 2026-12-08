@@ -23,6 +23,8 @@ Generated files (do not edit by hand, they are overwritten):
     ~/.config/waybar/colors.jsonc         bar calendar + notification dot (included by config.jsonc)
     ~/.cache/hotaru/starship.toml         prompt (fish sets STARSHIP_CONFIG to it)
     ~/.cache/hotaru/logo.png              fastfetch logo (from templates/logo.svg)
+    ~/.config/gtk-{3,4}.0/colors.css      GTK3 Breeze colours; gtk-4.0/hotaru.css for libadwaita
+    [Colors:*] + [WM] in ~/.config/kdeglobals, ~/.local/share/color-schemes/Hotaru.colors  Qt/KDE apps
 """
 import colorsys
 import json
@@ -385,6 +387,183 @@ def waybar_include(p):
     return f"// {HEADER}\n" + json.dumps(cfg, indent=4, ensure_ascii=False) + "\n"
 
 
+# ── GTK / Qt ─────────────────────────────────────────────────────────────
+def kde_rgb(h):
+    return ",".join(str(int(h[i:i + 2], 16)) for i in (0, 2, 4))
+
+
+def kde_scheme(p):
+    """KDE colour scheme sections (Qt apps read these from kdeglobals)."""
+    content = mix(p["base"], p["mantle"], 0.5)
+    fg = {
+        "ForegroundNormal": p["text"], "ForegroundInactive": p["subtext"],
+        "ForegroundActive": p["ember"], "ForegroundLink": p["sand"],
+        "ForegroundVisited": p["rose"], "ForegroundNegative": p["red"],
+        "ForegroundNeutral": p["gold"], "ForegroundPositive": p["sage"],
+        "DecorationFocus": p["ember"], "DecorationHover": p["ember"],
+    }
+    def sec(bg, alt, **over):
+        d = {"BackgroundNormal": bg, "BackgroundAlternate": alt, **fg, **over}
+        return {k: kde_rgb(v) for k, v in d.items()}
+    sel_fg = {"ForegroundNormal": p["base"], "ForegroundInactive": mix(p["base"], p["ember"], 0.5),
+              "ForegroundActive": p["base"], "ForegroundLink": p["base"],
+              "ForegroundVisited": p["base"]}
+    return {
+        "Colors:Button": sec(p["surface"], p["overlay"]),
+        "Colors:Complementary": sec(p["base"], p["mantle"]),
+        "Colors:Header": sec(p["base"], p["mantle"]),
+        "Colors:Header][Inactive": sec(p["mantle"], p["mantle"]),
+        "Colors:Selection": sec(p["ember"], p["gold"], **sel_fg),
+        "Colors:Tooltip": sec(mix(p["mantle"], p["surface"], 0.33), p["mantle"]),
+        "Colors:View": sec(content, mix(content, p["surface"], 0.35)),
+        "Colors:Window": sec(p["mantle"], p["base"]),
+        "WM": {k: kde_rgb(v) for k, v in {
+            "activeBackground": p["base"], "activeBlend": p["base"],
+            "activeForeground": p["text"], "inactiveBackground": p["mantle"],
+            "inactiveBlend": p["mantle"], "inactiveForeground": p["subtext"]}.items()},
+    }
+
+
+def write_kde(p):
+    sections = kde_scheme(p)
+    # standalone scheme file, so it also shows up in KDE's colour settings
+    body = "".join(f"[{name}]\n" + "".join(f"{k}={v}\n" for k, v in kv.items()) + "\n"
+                   for name, kv in sections.items())
+    write(HOME / ".local/share/color-schemes/Hotaru.colors",
+          f"# {HEADER}\n[General]\nColorScheme=Hotaru\nName=Hotaru\n\n" + body)
+    # kdeglobals: rewrite only the colour sections, in place; keep everything else as is
+    f = CFG / "kdeglobals"
+    lines = f.read_text().splitlines() if f.exists() else []
+    render = lambda n: [f"[{n}]"] + [f"{k}={v}" for k, v in sections[n].items()] + [""]
+    out, skip, done = [], False, set()
+    for line in lines:
+        m = re.match(r"^\[(.*)\]$", line)
+        if m:
+            name = m.group(1)
+            skip = name in sections
+            if skip:
+                out += render(name)
+                done.add(name)
+                continue
+            out.append(line)
+            if name == "General":
+                out.append("ColorScheme=Hotaru")
+            continue
+        if skip or (line.startswith("ColorScheme=") and out and "[General]" in out):
+            if skip:
+                continue
+            # drop the old ColorScheme= line inside [General] (re-added above)
+            if any(l == "[General]" for l in reversed(out[-50:])):
+                continue
+        out.append(line)
+    if "[General]" not in out:
+        out += ["[General]", "ColorScheme=Hotaru", ""]
+    for name in sections:
+        if name not in done:
+            out += render(name)
+    text = "\n".join(out)
+    text = re.sub(r"\n{3,}", "\n\n", text).rstrip("\n") + "\n"
+    write(f, text)
+
+
+def gtk_breeze(p):
+    """The *_breeze colours the Breeze GTK theme reads (what KDE would generate)."""
+    b, m, s, t, e = p["base"], p["mantle"], p["surface"], p["text"], p["ember"]
+    content = mix(b, m, 0.5)
+    dim_fg, dim_fg2 = mix(b, t, 0.35), mix(b, t, 0.38)
+    c = {
+        "borders": mix(m, t, 0.2), "unfocused_borders": mix(m, t, 0.2),
+        "insensitive_borders": mix(m, t, 0.06), "unfocused_insensitive_borders": mix(m, t, 0.06),
+        "content_view_bg": content, "theme_base_color": content, "theme_unfocused_base_color": content,
+        "theme_bg_color": m, "theme_unfocused_bg_color": m,
+        "theme_fg_color": t, "theme_text_color": t, "theme_unfocused_fg_color": t,
+        "theme_unfocused_text_color": t,
+        "theme_unfocused_view_bg_color": mix(b, m, 0.33),
+        "theme_unfocused_view_text_color": mix(b, t, 0.34),
+        "insensitive_base_color": mix(b, m, 0.33), "insensitive_base_fg_color": mix(b, t, 0.34),
+        "theme_selected_bg_color": e, "theme_hovering_selected_bg_color": e,
+        "theme_selected_fg_color": b,
+        "theme_unfocused_selected_bg_color": mix(m, e, 0.27),
+        "theme_unfocused_selected_bg_color_alt": mix(m, e, 0.27),
+        "theme_unfocused_selected_fg_color": t,
+        "theme_view_active_decoration_color": e, "theme_view_hover_decoration_color": e,
+        "link_color": p["sand"], "link_visited_color": p["rose"],
+        "tooltip_background": mix(m, s, 0.33), "tooltip_border": mix(m, t, 0.22), "tooltip_text": t,
+        "theme_header_background": b, "theme_header_background_light": m,
+        "theme_header_background_backdrop": m,
+        "theme_titlebar_background": b, "theme_titlebar_background_light": m,
+        "theme_titlebar_background_backdrop": m,
+    }
+    for x in ("header", "titlebar"):
+        for v in ("", "_backdrop", "_insensitive", "_insensitive_backdrop"):
+            c[f"theme_{x}_foreground{v}"] = t
+    for v in ("insensitive_bg_color", "insensitive_selected_bg_color",
+              "insensitive_unfocused_bg_color", "insensitive_unfocused_selected_bg_color"):
+        c[v] = mix(b, m, 0.85)
+    for v in ("insensitive_fg_color", "insensitive_selected_fg_color",
+              "insensitive_unfocused_fg_color", "insensitive_unfocused_selected_fg_color"):
+        c[v] = dim_fg
+    # buttons
+    c["theme_button_background_normal"] = c["theme_button_background_backdrop"] = s
+    c["theme_button_background_insensitive"] = mix(b, s, 0.93)
+    c["theme_button_background_backdrop_insensitive"] = mix(b, s, 0.93)
+    for st in ("focus", "hover"):
+        c[f"theme_button_decoration_{st}"] = c[f"theme_button_decoration_{st}_backdrop"] = e
+        c[f"theme_button_decoration_{st}_insensitive"] = mix(m, e, 0.37)
+        c[f"theme_button_decoration_{st}_backdrop_insensitive"] = mix(m, e, 0.37)
+    c["theme_button_foreground_normal"] = c["theme_button_foreground_backdrop"] = t
+    c["theme_button_foreground_active"] = b
+    c["theme_button_foreground_active_backdrop"] = t
+    for v in ("theme_button_foreground_active_insensitive",
+              "theme_button_foreground_active_backdrop_insensitive"):
+        c[v] = dim_fg
+    for v in ("theme_button_foreground_insensitive", "theme_button_foreground_backdrop_insensitive"):
+        c[v] = dim_fg2
+    # status colours
+    for name, col in (("error", p["red"]), ("success", p["sage"]), ("warning", p["gold"])):
+        c[f"{name}_color"] = c[f"{name}_color_backdrop"] = col
+        c[f"{name}_color_insensitive"] = c[f"{name}_color_insensitive_backdrop"] = mix(b, col, 0.34)
+    return "".join(f"@define-color {k}_breeze #{v};\n" for k, v in sorted(c.items()))
+
+
+def gtk_adwaita(p):
+    """libadwaita / plain GTK4 colours (they ignore the breeze names)."""
+    content = mix(p["base"], p["mantle"], 0.5)
+    card = mix(p["mantle"], p["surface"], 0.5)
+    named = {
+        "accent_color": p["gold"], "accent_bg_color": p["ember"], "accent_fg_color": p["base"],
+        "destructive_color": p["red"], "destructive_bg_color": p["red"], "destructive_fg_color": p["base"],
+        "success_color": p["sage"], "success_bg_color": p["sage"], "success_fg_color": p["base"],
+        "warning_color": p["gold"], "warning_bg_color": p["gold"], "warning_fg_color": p["base"],
+        "error_color": p["red"], "error_bg_color": p["red"], "error_fg_color": p["base"],
+        "window_bg_color": p["mantle"], "window_fg_color": p["text"],
+        "view_bg_color": content, "view_fg_color": p["text"],
+        "headerbar_bg_color": p["base"], "headerbar_fg_color": p["text"],
+        "headerbar_backdrop_color": p["mantle"],
+        "sidebar_bg_color": p["base"], "sidebar_fg_color": p["text"],
+        "secondary_sidebar_bg_color": p["base"], "secondary_sidebar_fg_color": p["text"],
+        "card_bg_color": card, "card_fg_color": p["text"],
+        "dialog_bg_color": p["mantle"], "dialog_fg_color": p["text"],
+        "popover_bg_color": p["mantle"], "popover_fg_color": p["text"],
+        "thumbnail_bg_color": card, "thumbnail_fg_color": p["text"],
+    }
+    css = f"/* {HEADER} */\n" + "".join(f"@define-color {k} #{v};\n" for k, v in named.items())
+    # libadwaita >= 1.6 reads CSS variables
+    css += ":root {\n" + "".join(f"  --{k.replace('_', '-')}: #{v};\n" for k, v in named.items()) + "}\n"
+    return css
+
+
+def write_gtk(p):
+    breeze = f"/* {HEADER} */\n" + gtk_breeze(p)
+    for v in ("gtk-3.0", "gtk-4.0"):
+        write(CFG / v / "colors.css", breeze)
+    write(CFG / "gtk-4.0" / "hotaru.css", gtk_adwaita(p))
+    g = CFG / "gtk-4.0" / "gtk.css"
+    s = g.read_text() if g.exists() else ""
+    if "hotaru.css" not in s:
+        write(g, s.rstrip("\n") + ("\n" if s.strip() else "") + "@import 'hotaru.css';\n")
+
+
 LOGO_OUT = CACHE / "hotaru" / "logo.png"
 
 
@@ -416,6 +595,8 @@ def apply(pal):
         write(CFG / "hypr" / "hyprlock.conf", render_template(tpl.read_text(), pal))
     write_starship(pal)
     render_logo(pal)
+    write_kde(pal)
+    write_gtk(pal)
     write(CFG / "waybar" / "colors.jsonc", waybar_include(pal))
     write(PALETTE_OUT, json.dumps(pal, indent=2) + "\n")
     reload_running()
@@ -431,6 +612,9 @@ def reload_running():
         run("hyprctl", "reload")
     run("pkill", "-SIGUSR2", "-x", "waybar")
     run("swaync-client", "--reload-css")
+    # Qt/KDE apps re-read kdeglobals on this signal (0 = palette changed)
+    run("dbus-send", "--session", "--type=signal", "/KGlobalSettings",
+        "org.kde.KGlobalSettings.notifyChange", "int32:0", "int32:0")
     # alacritty and rofi pick up their files by themselves
 
 
