@@ -90,15 +90,15 @@ SERVICES = [
 
 STEPS = [
     ("wallpaper", "Pick a wallpaper", "The whole desktop takes its colours from it",
-     "preferences-desktop-wallpaper-symbolic", [SETTINGS_BIN, "--page", "wallpaper"]),
+     "folder-pictures-symbolic", [SETTINGS_BIN, "--page", "wallpaper"]),
     ("colours", "Tune the colours", "Colour style, accent, glass panels",
      "applications-graphics-symbolic", [SETTINGS_BIN, "--page", "appearance"]),
     ("bar", "Choose a bar style", "Islands, capsule, strip, glass, top or bottom",
      "view-continuous-symbolic", [SETTINGS_BIN, "--page", "bar"]),
     ("windows", "Window look", "Gaps, borders, blur strength, glass edges",
-     "preferences-system-windows-symbolic", [SETTINGS_BIN, "--page", "windows"]),
+     "focus-windows-symbolic", [SETTINGS_BIN, "--page", "windows"]),
     ("displays", "Set up your displays", "Resolution, refresh rate, FreeSync, HDR",
-     "video-display-symbolic", [SETTINGS_BIN, "--page", "displays"]),
+     "monitor-symbolic", [SETTINGS_BIN, "--page", "displays"]),
     ("update", "Update the system", "Repos, AUR and Flatpak in one go",
      "emblem-synchronizing-symbolic", [str(BIN / "hotaru-update")]),
     ("shortcuts", "Learn the shortcuts", "SUPER + … does almost everything",
@@ -107,8 +107,8 @@ STEPS = [
 
 LINKS = [
     ("Hotaru on GitHub", "Source, README and screenshots of this desktop", REPO_URL, "user-home-symbolic"),
-    ("Hyprland wiki", "Everything about the compositor", "https://wiki.hypr.land", "preferences-system-windows-symbolic"),
-    ("Arch wiki", "The best Linux documentation there is", "https://wiki.archlinux.org", "help-browser-symbolic"),
+    ("Hyprland wiki", "Everything about the compositor", "https://wiki.hypr.land", "focus-windows-symbolic"),
+    ("Arch wiki", "The best Linux documentation there is", "https://wiki.archlinux.org", "help-contents-symbolic"),
     ("CachyOS wiki", "Kernels, gaming and the CachyOS repos underneath Hotaru",
      "https://wiki.cachyos.org", "applications-system-symbolic"),
     ("ProtonDB", "How well a Windows game runs on Linux", "https://www.protondb.com", "applications-games-symbolic"),
@@ -158,14 +158,14 @@ def system_info():
     c = data.get("CPU") or {}
     cores = (c.get("cores") or {}).get("logical")
     out.append(("Processor", (c.get("cpu") or "?") + (f"  ·  {cores} threads" if cores else ""),
-                "cpu-symbolic"))
+                "speedometer-symbolic"))
     gpus = [g.get("name") for g in (data.get("GPU") or []) if g.get("name")]
     if gpus:
-        out.append(("Graphics", "  ·  ".join(gpus), "video-display-symbolic"))
+        out.append(("Graphics", "  ·  ".join(gpus), "monitor-symbolic"))
     m = data.get("Memory") or {}
     if m.get("total"):
         out.append(("Memory", f"{human_bytes(m['used'])} of {human_bytes(m['total'])}",
-                    "memory-symbolic"))
+                    "media-flash-symbolic"))
     for d in data.get("Disk") or []:
         if d.get("mountpoint") == "/":
             b = d["bytes"]
@@ -174,13 +174,13 @@ def system_info():
     u = data.get("Uptime") or {}
     if u.get("uptime"):
         out.append(("Uptime", human_time(u["uptime"] / 1000 if u["uptime"] > 10**7 else u["uptime"]),
-                    "preferences-system-time-symbolic"))
+                    "clock-symbolic"))
     p = data.get("Packages") or {}
     if p.get("all"):
         extra = ", ".join(f"{v} {k.replace('System', '')}" for k, v in p.items()
                           if k not in ("all", "pacman") and isinstance(v, int) and v)
         out.append(("Packages", f"{p.get('pacman', p['all'])} pacman" + (f"  ·  {extra}" if extra else ""),
-                    "package-x-generic-symbolic"))
+                    "package-symbolic"))
     return out
 
 
@@ -233,11 +233,11 @@ class HelloWindow(Adw.ApplicationWindow):
     PAGES = [
         ("welcome", "Welcome", "starred-symbolic", "page_welcome"),
         ("steps", "First steps", "object-select-symbolic", "page_steps"),
-        ("apps", "Apps", "system-software-install-symbolic", "page_apps"),
+        ("apps", "Apps", "view-app-grid-symbolic", "page_apps"),
         ("system", "System", "preferences-system-symbolic", "page_system"),
         ("maintenance", "Maintenance", "applications-utilities-symbolic", "page_maintenance"),
         ("shortcuts", "Shortcuts", "input-keyboard-symbolic", "page_shortcuts"),
-        ("help", "Help & links", "help-browser-symbolic", "page_help"),
+        ("help", "Help & links", "help-contents-symbolic", "page_help"),
     ]
 
     def __init__(self, app):
@@ -314,7 +314,7 @@ class HelloWindow(Adw.ApplicationWindow):
                            min_children_per_line=3, max_children_per_line=6,
                            column_spacing=10, row_spacing=10)
         actions = [
-            ("preferences-desktop-wallpaper-symbolic", "Wallpaper", [SETTINGS_BIN, "--page", "wallpaper"]),
+            ("folder-pictures-symbolic", "Wallpaper", [SETTINGS_BIN, "--page", "wallpaper"]),
             ("applications-graphics-symbolic", "Settings", [SETTINGS_BIN]),
             ("emblem-synchronizing-symbolic", "Update", [str(BIN / "hotaru-update")]),
             ("system-search-symbolic", "Launcher", [str(BIN / "hotaru-launcher")]),
@@ -502,7 +502,7 @@ class HelloWindow(Adw.ApplicationWindow):
             ("Hotaru Settings", "Look, bar, displays, input, power, updates",
              None, [SETTINGS_BIN], "applications-graphics-symbolic"),
             ("Task manager", "btop: processes, CPU, GPU and temperatures",
-             None, [str(BIN / "hotaru-btop")], "utilities-system-monitor-symbolic"),
+             None, [str(BIN / "hotaru-btop")], "power-profile-performance-symbolic"),
         ]
         for title, sub, need, argv, icon in tools:
             if need and need not in installed:
@@ -638,7 +638,7 @@ class HelloWindow(Adw.ApplicationWindow):
         for title, sub, url, icon in LINKS:
             row = Adw.ActionRow(title=title, subtitle=sub, activatable=True)
             row.add_prefix(Gtk.Image(icon_name=icon))
-            row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
+            row.add_suffix(Gtk.Image(icon_name="external-link-symbolic"))
             row.connect("activated", lambda _r, u=url: Gtk.UriLauncher(uri=u).launch(self, None, None))
             g.add(row)
         page.add(g)
@@ -664,6 +664,7 @@ class HelloApp(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        HS.add_icon_fallbacks()
         display = Gdk.Display.get_default()
         Gtk.StyleContext.add_provider_for_display(display, self.css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)

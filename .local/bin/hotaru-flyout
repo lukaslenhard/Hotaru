@@ -1395,6 +1395,10 @@ class App(Gtk.Application):
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
+        # Breeze lacks some GNOME symbolic icons: fall back to Adwaita's for those
+        import glob
+        for _d in sorted(glob.glob('/usr/share/icons/Adwaita/symbolic/*/')):
+            Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(_d)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.provider,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.hold()   # stay resident: next open is instant

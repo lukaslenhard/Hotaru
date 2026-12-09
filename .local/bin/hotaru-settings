@@ -47,6 +47,15 @@ def load_engine():
 ENGINE = load_engine()
 
 
+def add_icon_fallbacks():
+    """The icon theme (Breeze) lacks some GNOME symbolic icons: fall back to
+    Adwaita's for those only (search paths are used after the theme)."""
+    import glob
+    theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+    for d in sorted(glob.glob("/usr/share/icons/Adwaita/symbolic/*/")):
+        theme.add_search_path(d)
+
+
 def read_json(path, default):
     try:
         return json.loads(Path(path).read_text())
@@ -299,12 +308,12 @@ class Swatch(Gtk.Box):
 class HotaruWindow(Adw.ApplicationWindow):
     PAGES = [  # (name, title, icon, builder)
         ("appearance", "Appearance", "applications-graphics-symbolic", "page_appearance"),
-        ("wallpaper", "Wallpaper", "preferences-desktop-wallpaper-symbolic", "page_wallpaper"),
-        ("windows", "Windows", "preferences-system-windows-symbolic", "page_windows"),
+        ("wallpaper", "Wallpaper", "folder-pictures-symbolic", "page_wallpaper"),
+        ("windows", "Windows", "focus-windows-symbolic", "page_windows"),
         ("bar", "Bar", "view-continuous-symbolic", "page_bar"),
         ("desktop", "Desktop", "user-desktop-symbolic", "page_desktop"),
         ("input", "Input", "input-mouse-symbolic", "page_input"),
-        ("displays", "Displays", "video-display-symbolic", "page_displays"),
+        ("displays", "Displays", "monitor-symbolic", "page_displays"),
         ("power", "Power", "battery-good-symbolic", "page_power"),
         ("updates", "Updates", "software-update-available-symbolic", "page_updates"),
         ("capture", "Screenshots", "camera-photo-symbolic", "page_capture"),
@@ -1785,6 +1794,7 @@ class HotaruApp(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        add_icon_fallbacks()
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), self.css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
