@@ -46,7 +46,7 @@ fi
 # (rofi-calc, rofi-emoji); a missing plugin makes rofi refuse to start
 modi="drun"
 for m in calc emoji; do
-    if [[ -e /usr/lib/rofi/$m.so ]]; then modi+=",$m"
+    if [[ -e /usr/lib/rofi/$m.so || -e /usr/lib/rofi/lib$m.so ]]; then modi+=",$m"
     elif [[ $show == "$m" ]]; then show=drun; fi
 done
 modi+=",web:$HOME/.local/bin/hotaru-websearch"
@@ -61,7 +61,8 @@ exec rofi -show "$show" \
     -display-web "󰖟  web" \
     -drun-use-desktop-cache \
     -calc-command "printf '%s' '{result}' | wl-copy" \
-    -no-show-match -no-sort -no-persist-history \
-    -hint-welcome "type maths, units or conversions: 2^16, 15% of 80, 5 ft to cm" \
+    -no-sort -no-history -terse -hint-result "= " \
+    -hint-welcome "maths and conversions: 2^16 · 15% * 80 · 5 ft to cm · 100 EUR to USD" \
     -emoji-mode copy \
-    -emoji-format "{emoji}"
+    -emoji-format "{emoji}" \
+    "${@:2}"

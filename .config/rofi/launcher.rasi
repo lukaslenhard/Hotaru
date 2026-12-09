@@ -20,7 +20,7 @@ message {
     background-color: transparent;
     border-radius:    0;
 }
-textbox { text-color: @subtext; font: "Noto Sans 11"; markup: true; }
+textbox { text-color: @text; font: "Noto Sans 15"; markup: true; }   /* greeting, and the calc result */
 
 inputbar {
     padding:       14px 18px;
@@ -35,7 +35,7 @@ listview {
     lines:        3;
     spacing:      10px;
     fixed-height: true;
-    fixed-columns: true;
+    fixed-columns: false;   /* one wide row when there is a single result (calc) */
     flow:         horizontal;
 }
 
