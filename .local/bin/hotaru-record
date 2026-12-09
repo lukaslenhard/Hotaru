@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# hotaru-record 蛍: screen recording with a red dot in the bar.
+#
+#   hotaru-record [region|screen]   start; run again (any argument) to stop
+#   hotaru-record stop
+#   hotaru-record status            JSON for the waybar module (empty when idle)
+#
+# Uses gpu-screen-recorder (hardware encoding, light on the CPU) or wf-recorder,
+# whichever is installed. Settings in ~/.config/hotaru/desktop.json:
+#   "recording": { "audio": true, "fps": 60, "dir": "" }
+# Videos go to <Videos>/Screen recordings unless "dir" is set.
+RUN="${XDG_RUNTIME_DIR:-/tmp}/hotaru-record"
+DESK="$HOME/.config/hotaru/desktop.json"
+conf() { jq -r "$1 // empty" "$DESK" 2>/dev/null; }
+bar()  { pkill -RTMIN+9 -x waybar 2>/dev/null; }
+
+running() { [[ -f $RUN.pid ]] && kill -0 "$(<"$RUN.pid")" 2>/dev/null; }
+
+stop() {
+    running || { rm -f "$RUN".*; bar; return 1; }
+    kill -INT "$(<"$RUN.pid")"
+    for _ in {1..50}; do running || break; sleep 0.1; done
+    file=$(<"$RUN.file")
+    rm -f "$RUN".*
+    bar
+    notify-send -a "Screen recording" -i video-x-generic "Recording saved" "$(basename "$file")" \
+        -A "open=Open" -A "folder=Show in folder" | while read -r action; do
+        case $action in
+            open)   xdg-open "$file" ;;
+            folder) nautilus --select "$file" ;;
+        esac
+    done &
+}
+
+case ${1:-region} in
+    status)
+        if running; then
+            s=$(( $(date +%s) - $(<"$RUN.start") ))
+            printf '{"text": "󰑊 %d:%02d", "class": "recording", "tooltip": "Recording · click to stop"}\n' $((s / 60)) $((s % 60))
+        else
+            printf '{"text": "", "class": "idle"}\n'
+        fi
+        exit 0 ;;
+    stop) stop; exit 0 ;;
+esac
+
+# a second start stops the running recording
+if running; then stop; exit 0; fi
+
+mode=${1:-region}
+dir=$(conf '.recording.dir')
+[[ -n $dir ]] || dir="$(xdg-user-dir VIDEOS 2>/dev/null || echo "$HOME/Videos")/Screen recordings"
+mkdir -p "$dir"
+file="$dir/Recording_$(date +%F_%H-%M-%S).mp4"
+fps=$(conf '.recording.fps'); fps=${fps:-60}
+audio=$(conf '.recording.audio'); audio=${audio:-true}
+
+geom=""
+if [[ $mode == region ]]; then
+    geom=$(slurp -b 00000066 -c ffffffaa -w 2 -f '%wx%h+%x+%y') || exit 0     # Esc cancels
+fi
+
+if command -v gpu-screen-recorder >/dev/null; then
+    monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
+    cmd=(gpu-screen-recorder -f "$fps" -o "$file")
+    if [[ -n $geom ]]; then cmd+=(-w region -region "$geom"); else cmd+=(-w "$monitor"); fi
+    [[ $audio == true ]] && cmd+=(-a default_output)
+elif command -v wf-recorder >/dev/null; then
+    cmd=(wf-recorder -r "$fps" -f "$file")
+    if [[ -n $geom ]]; then
+        # wf-recorder wants "X,Y WxH"
+        [[ $geom =~ ^([0-9]+)x([0-9]+)\+(-?[0-9]+)\+(-?[0-9]+)$ ]] &&
+            cmd+=(-g "${BASH_REMATCH[3]},${BASH_REMATCH[4]} ${BASH_REMATCH[1]}x${BASH_REMATCH[2]}")
+    else
+        cmd+=(-o "$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')")
+    fi
+    [[ $audio == true ]] && cmd+=(--audio)
+else
+    notify-send -a "Screen recording" -u critical -i dialog-error "No screen recorder installed" \
+        "Install one:  sudo pacman -S gpu-screen-recorder   (or wf-recorder)"
+    exit 1
+fi
+
+setsid "${cmd[@]}" >"$RUN.log" 2>&1 &
+echo $! > "$RUN.pid"
+date +%s > "$RUN.start"
+printf '%s' "$file" > "$RUN.file"
+sleep 0.5
+if ! running; then
+    notify-send -a "Screen recording" -u critical -i dialog-error "Recording failed to start" \
+        "$(tail -n 3 "$RUN.log")"
+    rm -f "$RUN".*
+fi
+bar

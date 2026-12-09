@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import threading
@@ -301,9 +302,12 @@ class HotaruWindow(Adw.ApplicationWindow):
         ("wallpaper", "Wallpaper", "preferences-desktop-wallpaper-symbolic", "page_wallpaper"),
         ("windows", "Windows", "preferences-system-windows-symbolic", "page_windows"),
         ("bar", "Bar", "view-continuous-symbolic", "page_bar"),
+        ("desktop", "Desktop", "user-desktop-symbolic", "page_desktop"),
         ("input", "Input", "input-mouse-symbolic", "page_input"),
         ("displays", "Displays", "video-display-symbolic", "page_displays"),
         ("power", "Power", "battery-good-symbolic", "page_power"),
+        ("capture", "Screenshots", "camera-photo-symbolic", "page_capture"),
+        ("apps", "App themes", "preferences-desktop-apps-symbolic", "page_apps"),
         ("terminal", "Terminal", "utilities-terminal-symbolic", "page_terminal"),
         ("shortcuts", "Shortcuts", "input-keyboard-symbolic", "page_shortcuts"),
         ("about", "About", "help-about-symbolic", "page_about"),
@@ -448,6 +452,111 @@ class HotaruWindow(Adw.ApplicationWindow):
         cur = vals.get(key)
         r.set_selected(values.index(cur) if cur in values else 0)
         r.connect("notify::selected", lambda w, _: self.hypr_set(key, values[w.get_selected()]))
+        return r
+
+    # rows bound to a desktop.json value (hotaru-daemon, -widgets, -shot and
+    # -record read it and pick changes up on their own) ---------------------
+    def d_get(self, path, default):
+        cur = self.desk
+        for k in path.split("."):
+            if not isinstance(cur, dict) or k not in cur:
+                return default
+            cur = cur[k]
+        return cur
+
+    def d_set(self, path, value):
+        if self._loading:
+            return
+        keys = path.split(".")
+        cur = self.desk
+        for k in keys[:-1]:
+            cur = cur.setdefault(k, {})
+        cur[keys[-1]] = value
+        self.save_desk()
+
+    def d_switch(self, path, default, title, subtitle=""):
+        r = Adw.SwitchRow(title=title, subtitle=subtitle)
+        r.set_active(bool(self.d_get(path, default)))
+        r.connect("notify::active", lambda w, _: self.d_set(path, w.get_active()))
+        return r
+
+    def d_spin(self, path, default, title, lo, hi, step=1, subtitle=""):
+        r = Adw.SpinRow.new_with_range(lo, hi, step)
+        r.set_title(title)
+        r.set_subtitle(subtitle)
+        r.set_value(float(self.d_get(path, default)))
+        r.connect("notify::value", lambda w, _: self.d_set(path, int(round(w.get_value()))))
+        return r
+
+    def d_combo(self, path, default, title, options, subtitle=""):
+        """options: list of (value, label)."""
+        values = [v for v, _ in options]
+        cur = self.d_get(path, default)
+        if cur not in values:
+            options = options + [(cur, str(cur))]
+            values.append(cur)
+        r = Adw.ComboRow(title=title, subtitle=subtitle,
+                         model=Gtk.StringList.new([lbl for _, lbl in options]))
+        r.set_selected(values.index(cur))
+        r.connect("notify::selected", lambda w, _: self.d_set(path, values[w.get_selected()]))
+        return r
+
+    def d_entry(self, path, default, title, conv=str, check=None):
+        """Text row; the value is saved with the ✓ button or Enter."""
+        r = Adw.EntryRow(title=title, show_apply_button=True)
+        r.set_text(str(self.d_get(path, default)))
+
+        def on_apply(w):
+            try:
+                v = conv(w.get_text().strip())
+                if check and not check(v):
+                    raise ValueError
+            except ValueError:
+                self.toast(f"{title}: that doesn't look right")
+                return
+            self.d_set(path, v)
+        r.connect("apply", on_apply)
+        return r
+
+    def d_folder(self, path, title, fallback):
+        """Folder row with a chooser; empty value = the default folder."""
+        cur = self.d_get(path, "") or ""
+        r = Adw.ActionRow(title=title, subtitle=cur or f"{fallback}  (default)")
+        b = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER,
+                       tooltip_text="Choose folder", css_classes=["flat"])
+        reset = Gtk.Button(icon_name="edit-undo-symbolic", valign=Gtk.Align.CENTER,
+                           tooltip_text="Use the default folder", css_classes=["flat"])
+
+        def choose(_b):
+            d = Gtk.FileDialog(title=title)
+            start = Path(cur or fallback)
+            if start.is_dir():
+                d.set_initial_folder(Gio.File.new_for_path(str(start)))
+
+            def done(dlg, res):
+                try:
+                    f = dlg.select_folder_finish(res)
+                except GLib.Error:
+                    return
+                self.d_set(path, f.get_path())
+                r.set_subtitle(f.get_path())
+            d.select_folder(self, None, done)
+
+        def default(_b):
+            self.d_set(path, "")
+            r.set_subtitle(f"{fallback}  (default)")
+        b.connect("clicked", choose)
+        reset.connect("clicked", default)
+        r.add_suffix(reset)
+        r.add_suffix(b)
+        return r
+
+    @staticmethod
+    def launch_row(title, subtitle, cmd, icon="go-next-symbolic"):
+        r = Adw.ActionRow(title=title, subtitle=subtitle, activatable=True)
+        r.add_suffix(Gtk.Image(icon_name=icon))
+        r.connect("activated", lambda *_: subprocess.Popen(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
         return r
 
     # ── settings plumbing ────────────────────────────────────────────────
@@ -662,6 +771,14 @@ class HotaruWindow(Adw.ApplicationWindow):
         rnd.add_suffix(Gtk.Image(icon_name="media-playlist-shuffle-symbolic"))
         rnd.connect("activated", lambda *_: self.set_wallpaper(None))
         g.add(rnd)
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Slideshow",
+                                 description="A new random wallpaper from the folder now and then.")
+        g.add(self.d_switch("slideshow.enabled", False, "Change the wallpaper automatically"))
+        g.add(self.d_combo("slideshow.minutes", 30, "Every",
+                           [(5, "5 minutes"), (10, "10 minutes"), (15, "15 minutes"),
+                            (30, "30 minutes"), (60, "hour"), (120, "2 hours"), (240, "4 hours")]))
         page.add(g)
 
         gg = Adw.PreferencesGroup(title="Pick one",
@@ -931,7 +1048,10 @@ class HotaruWindow(Adw.ApplicationWindow):
     # ── input ────────────────────────────────────────────────────────────
     INPUT_KEYS = ["input.kb_layout", "input.repeat_rate", "input.repeat_delay",
                   "input.numlock_by_default", "input.sensitivity", "input.accel_profile",
-                  "input.natural_scroll", "input.follow_mouse", "input.touchpad.natural_scroll"]
+                  "input.natural_scroll", "input.follow_mouse", "input.touchpad.natural_scroll",
+                  "input.touchpad.tap_to_click", "input.touchpad.disable_while_typing",
+                  "input.touchpad.clickfinger_behavior", "input.touchpad.scroll_factor",
+                  "gestures.workspace_swipe_distance"]
 
     @staticmethod
     def xkb_layouts():
@@ -980,6 +1100,20 @@ class HotaruWindow(Adw.ApplicationWindow):
 
         g = Adw.PreferencesGroup(title="Touchpad")
         g.add(self.h_switch(v, "input.touchpad.natural_scroll", "Natural scrolling"))
+        g.add(self.h_switch(v, "input.touchpad.tap_to_click", "Tap to click"))
+        g.add(self.h_switch(v, "input.touchpad.disable_while_typing", "Ignore while typing"))
+        g.add(self.h_switch(v, "input.touchpad.clickfinger_behavior", "Click with fingers",
+                            "Press with two fingers for right click, three for middle click"))
+        g.add(self.h_spin(v, "input.touchpad.scroll_factor", "Scroll speed", 0.1, 2.0, 0.05, 2))
+        g.add(self.h_spin(v, "gestures.workspace_swipe_distance", "Swipe distance", 100, 1500, 50,
+                          subtitle="Pixels of finger travel for one workspace"))
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Gestures")
+        for fingers, what in (("3 fingers left / right", "Next / previous workspace"),
+                              ("3 fingers up", "Workspace overview"),
+                              ("3 fingers down", "Scratchpad")):
+            g.add(Adw.ActionRow(title=what, subtitle=fingers))
         page.add(g)
         page.add(self.reset_button(self.INPUT_KEYS, "input"))
         return page
@@ -1005,6 +1139,8 @@ class HotaruWindow(Adw.ApplicationWindow):
         g.add(self.h_switch(v, "general.allow_tearing", "Allow tearing in games",
                             "Lowest input latency for games that ask for it"))
         page.add(g)
+
+        page.add(self.night_light_group())
 
         page.add(Adw.PreferencesGroup(
             description="Resolution, scale, HDR and colour depth ask for confirmation and undo "
@@ -1235,6 +1371,55 @@ class HotaruWindow(Adw.ApplicationWindow):
         subprocess.run(["pkill", "-x", "hypridle"])
         sh("hyprctl", "dispatch", 'hl.dsp.exec_cmd("hypridle")')
 
+    def night_light_group(self):
+        g = Adw.PreferencesGroup(title="Night light",
+                                 description="Warmer colours in the evening (hyprsunset).")
+        mode = self.d_combo("nightlight.mode", "off", "Turn on",
+                            [("off", "Never"), ("schedule", "On a schedule"),
+                             ("sun", "From sunset to sunrise")])
+        g.add(mode)
+
+        def is_time(v):
+            try:
+                h, m = map(int, v.split(":"))
+                return 0 <= h < 24 and 0 <= m < 60
+            except ValueError:
+                return False
+
+        def is_coord(lim):
+            return lambda v: -lim <= v <= lim
+
+        rows_sched = [self.d_entry("nightlight.from", "21:00", "From (HH:MM)", check=is_time),
+                      self.d_entry("nightlight.to", "07:00", "Until (HH:MM)", check=is_time)]
+        rows_sun = [self.d_entry("nightlight.lat", 51.0, "Latitude", float, is_coord(90)),
+                    self.d_entry("nightlight.lon", 10.0, "Longitude", float, is_coord(180))]
+        for r in rows_sched + rows_sun:
+            g.add(r)
+        temp = self.d_spin("nightlight.temp", 4000, "Warmth", 2500, 6000, 100,
+                           "Colour temperature in kelvin; lower is warmer")
+        g.add(temp)
+        test = Adw.ActionRow(title="Try it", subtitle="Hold to preview, release to stop")
+        btn = Gtk.Button(label="Preview", valign=Gtk.Align.CENTER, css_classes=["pill"])
+        hold = Gtk.GestureClick()
+        hold.connect("pressed", lambda *_: subprocess.Popen(
+            ["hyprsunset", "-t", str(int(temp.get_value()))], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True))
+        hold.connect("released", lambda *_: sh("pkill", "-x", "hyprsunset"))
+        btn.add_controller(hold)
+        test.add_suffix(btn)
+        g.add(test)
+
+        def sync(*_):
+            m = ["off", "schedule", "sun"][min(mode.get_selected(), 2)]
+            for r in rows_sched:
+                r.set_visible(m == "schedule")
+            for r in rows_sun:
+                r.set_visible(m == "sun")
+            temp.set_sensitive(m != "off")
+        mode.connect("notify::selected", sync)
+        sync()
+        return g
+
     def page_power(self):
         page = Adw.PreferencesPage()
         g = Adw.PreferencesGroup(title="Power profile")
@@ -1291,6 +1476,150 @@ class HotaruWindow(Adw.ApplicationWindow):
         idle_row("lock", "Lock the screen after")
         idle_row("screen_off", "Turn screens off after")
         idle_row("suspend", "Suspend after")
+        page.add(g)
+
+        bats = sorted(Path("/sys/class/power_supply").glob("BAT*"))
+        if bats:
+            g = Adw.PreferencesGroup(title="Battery")
+            g.add(self.d_switch("battery.enabled", True, "Low battery warnings",
+                                "Notifications when the battery runs low, suspend when it's empty"))
+            g.add(self.d_spin("battery.warn", 20, "Warn at", 5, 50, 1, "Percent"))
+            g.add(self.d_spin("battery.critical", 10, "Urgent warning at", 3, 30, 1, "Percent"))
+            g.add(self.d_spin("battery.suspend", 5, "Suspend at", 2, 15, 1, "Percent"))
+            limit_file = bats[0] / "charge_control_end_threshold"
+            if limit_file.exists():
+                r = self.d_combo("battery.charge_limit", 100, "Stop charging at",
+                                 [(100, "100 % (full)"), (90, "90 %"), (80, "80 % (battery lasts longer)"),
+                                  (60, "60 % (mostly plugged in)")],
+                                 "Kept across reboots by hotaru-daemon")
+
+                def on_limit(w, _):
+                    if self._loading:
+                        return
+                    v = [100, 90, 80, 60, self.d_get("battery.charge_limit", 100)][w.get_selected()]
+                    if os.access(limit_file, os.W_OK):
+                        limit_file.write_text(str(v))
+                    else:   # no udev rule yet (hotaru-install adds it): ask for the password once
+                        subprocess.Popen(["pkexec", "sh", "-c", f"echo {int(v)} > '{limit_file}'"],
+                                         start_new_session=True)
+                r.connect("notify::selected", on_limit)
+                g.add(r)
+            page.add(g)
+        return page
+
+    # ── desktop ──────────────────────────────────────────────────────────
+    def page_desktop(self):
+        page = Adw.PreferencesPage()
+        bin_ = Path.home() / ".local" / "bin"
+
+        g = Adw.PreferencesGroup(title="Quick panels",
+                                 description="The same panels as in the bar.")
+        for name, title, sub in (("network", "Wi-Fi and network", "Networks, VPN"),
+                                 ("bluetooth", "Bluetooth", "Devices, pairing"),
+                                 ("sound", "Sound", "Volume, outputs and inputs"),
+                                 ("brightness", "Brightness", "Screen and keyboard light"),
+                                 ("media", "Media", "What's playing"),
+                                 ("battery", "Battery", "Charge and power use")):
+            if name == "battery" and not list(Path("/sys/class/power_supply").glob("BAT*")):
+                continue
+            g.add(self.launch_row(title, sub, [str(bin_ / "hotaru-flyout-open"), name]))
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Widgets",
+                                 description="Clock, calendar and system stats on the wallpaper, "
+                                             "under all windows.")
+        g.add(self.d_switch("widgets.enabled", True, "Show desktop widgets"))
+        g.add(self.d_switch("widgets.clock", True, "Clock"))
+        g.add(self.d_switch("widgets.calendar", True, "Calendar"))
+        g.add(self.d_switch("widgets.system", True, "System stats", "CPU, memory, disk, battery"))
+        g.add(self.d_combo("widgets.position", "right", "Position",
+                           [("right", "Right"), ("left", "Left")]))
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Tools")
+        g.add(self.launch_row("Workspace overview", "SUPER+A  ·  3 fingers up",
+                              [str(bin_ / "hotaru-overview")]))
+        g.add(self.launch_row("Clipboard history", "SUPER+V  ·  Alt+Del removes an entry",
+                              [str(Path.home() / ".config/hypr/scripts/clipboard.sh")]))
+        g.add(Adw.ActionRow(title="Dropdown terminal", subtitle="SUPER+^ shows and hides it"))
+        page.add(g)
+        return page
+
+    # ── screenshots & recording ──────────────────────────────────────────
+    def page_capture(self):
+        page = Adw.PreferencesPage()
+        pics = sh("xdg-user-dir", "PICTURES") or str(Path.home() / "Pictures")
+        vids = sh("xdg-user-dir", "VIDEOS") or str(Path.home() / "Videos")
+        shots = next((str(Path(pics) / n) for n in ("Bildschirmfotos", "Screenshots")
+                      if (Path(pics) / n).is_dir()), str(Path(pics) / "Screenshots"))
+
+        g = Adw.PreferencesGroup(title="Screenshots",
+                                 description="Print: region  ·  Shift+Print: window  ·  "
+                                             "Ctrl+Print: screen  ·  SUPER+Ctrl+S: clipboard only")
+        g.add(self.d_folder("screenshots.dir", "Save to", shots))
+        g.add(self.d_switch("screenshots.popup", True, "Show a preview after taking one",
+                            "With buttons to edit, pin, open the folder or delete"))
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Screen recording",
+                                 description="SUPER+Shift+R: region  ·  SUPER+Alt+R: screen  ·  "
+                                             "the same key again (or the red dot in the bar) stops")
+        rec = next((c for c in ("gpu-screen-recorder", "wf-recorder") if shutil.which(c)), None)
+        status = Adw.ActionRow(title="Recorder", subtitle=rec or
+                               "None installed: sudo pacman -S gpu-screen-recorder")
+        status.add_prefix(Gtk.Image(icon_name="emblem-ok-symbolic" if rec else "dialog-warning-symbolic"))
+        g.add(status)
+        g.add(self.d_folder("recording.dir", "Save to", str(Path(vids) / "Screen recordings")))
+        g.add(self.d_switch("recording.audio", True, "Record system sound"))
+        g.add(self.d_combo("recording.fps", 60, "Frame rate", [(30, "30 fps"), (60, "60 fps")]))
+        page.add(g)
+        return page
+
+    # ── app themes ───────────────────────────────────────────────────────
+    def page_apps(self):
+        page = Adw.PreferencesPage()
+        themes = self.settings.get("app_themes", {})
+
+        def toggle(key, title, subtitle):
+            r = Adw.SwitchRow(title=title, subtitle=subtitle)
+            r.set_active(themes.get(key, True))
+
+            def on(w, _):
+                if self._loading:
+                    return
+                self.settings.setdefault("app_themes", {})[key] = w.get_active()
+                SETTINGS.write_text(json.dumps(self.settings, indent=2) + "\n")
+                self.apply()
+            r.connect("notify::active", on)
+            return r
+
+        def link(row, label, url):
+            b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["flat"])
+            b.connect("clicked", lambda *_: Gtk.UriLauncher.new(url).launch(self, None, None))
+            row.add_suffix(b)
+
+        g = Adw.PreferencesGroup(title="Apps that follow the palette",
+                                 description="Every colour change on the Appearance page is passed on.")
+        has = shutil.which
+        r = toggle("vscode", "VS Code", "Theme \"Hotaru\"; new colours after Reload Window"
+                   if has("code") or has("code-oss") else "Not installed")
+        g.add(r)
+        r = toggle("zen", "Zen / Firefox", "Needs the Pywalfox add-on (one-time)")
+        link(r, "Get add-on", "https://addons.mozilla.org/firefox/addon/pywalfox/")
+        g.add(r)
+        mods = [n for n, d in (("Vencord", ".config/Vencord"), ("Vesktop", ".config/vesktop"),
+                               ("BetterDiscord", ".config/BetterDiscord"), ("Equibop", ".config/equibop"))
+                if (Path.home() / d).is_dir()]
+        r = toggle("discord", "Discord", f"Theme \"Hotaru\" in {', '.join(mods)}: enable it there"
+                   if mods else "Needs a client mod (Vencord or Vesktop); plain Discord can't be themed")
+        if not mods:
+            link(r, "Vencord", "https://vencord.dev/download/")
+        g.add(r)
+        g.add(Adw.ActionRow(title="GTK, Qt, terminal, btop, rofi, swaync, lock screen",
+                            subtitle="Always themed"))
+        steam = Adw.ActionRow(title="Steam", subtitle="Only with the Millennium skin loader; "
+                                                     "not set up by Hotaru")
+        g.add(steam)
         page.add(g)
         return page
 

@@ -111,3 +111,8 @@ window#waybar.empty #window { background: transparent; border-color: transparent
     padding: 0 14px 0 13px;
 }
 #custom-power:hover { background: @red; color: @base; }
+
+/* screen recording indicator (hotaru-record) */
+#custom-recording { color: @red; padding: 0 10px; font-weight: 700; }
+#custom-recording.recording { animation: rec-pulse 1.2s ease-in-out infinite alternate; }
+@keyframes rec-pulse { to { color: alpha(@red, 0.45); } }

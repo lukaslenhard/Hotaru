@@ -18,11 +18,7 @@ require("ember.rules")     -- window, layer and workspace rules
 require("ember.binds")
 require("ember.autostart")
 
--- Overrides from Hotaru Settings (generated, optional; loaded last so they win)
-pcall(require, "ember.user")
-
--- Laptop (has a battery): lighter effects for the weak iGPU. Loaded after the
--- overrides so it wins.
+-- Laptop (has a battery): lighter effects for the weak iGPU.
 local function has_battery()
     for _, b in ipairs({ "BAT0", "BAT1", "BATT" }) do
         local f = io.open("/sys/class/power_supply/" .. b .. "/type", "r")
@@ -31,3 +27,6 @@ local function has_battery()
     return false
 end
 if has_battery() then require("ember.laptop") end
+
+-- Overrides from Hotaru Settings (generated, optional; loaded last so they win)
+pcall(require, "ember.user")

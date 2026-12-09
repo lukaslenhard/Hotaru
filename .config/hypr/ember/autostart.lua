@@ -12,6 +12,8 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("swaync")
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-flyout --daemon")   -- bar flyouts
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-gamemode")          -- performance profile while gaming
+    hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-daemon")            -- battery warnings, slideshow, night light
+    hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-widgets")           -- clock, calendar, stats on the desktop
     hl.exec_cmd("hypridle")
 
     -- Clipboard history (text + images)

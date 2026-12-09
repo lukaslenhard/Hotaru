@@ -49,6 +49,21 @@ wallpaper and the whole desktop recolours itself.
 - **Wallpaper picker** (`Super + Shift + W`): a big-preview grid. A set of
   free night-time wallpapers (fireflies, torii, Kyoto lanterns, night sakura)
   goes in `~/Pictures/Wallpapers/Hotaru`.
+- **Control center:** Hotaru Settings is the one place for everything: also
+  battery warnings and charge limit, night light (schedule or sunset to
+  sunrise), wallpaper slideshow, desktop widgets, touchpad, screenshots and
+  recording, and which apps follow the palette.
+- **Screenshots and recording:** `Print` opens a preview card (edit, pin on
+  top, open folder, delete); `Super + Shift + R` records a region with a red
+  dot and timer in the bar.
+- **Workspace overview** (`Super + A`, 3 fingers up): all workspaces with their
+  windows; drag windows between them. 3-finger swipes switch workspaces.
+- **Desktop widgets:** clock, calendar and system stats on the wallpaper.
+- **Lock screen** with wallpaper, battery and what's playing; **media flyout**
+  with cover art; **dropdown terminal** (`Super + ^`); clipboard history with
+  image previews.
+- **Everywhere:** VS Code, Zen (Pywalfox) and Discord (Vencord/Vesktop) follow
+  the palette too.
 - **No F-keys needed:** every shortcut works on a 60 % keyboard.
 
 ## Shortcuts
@@ -68,6 +83,8 @@ wallpaper and the whole desktop recolours itself.
 | `Super + T` | Toggle floating | `Super + S` | Scratchpad |
 | `Super + 1…0` | Workspace | `Super + Shift + 1…0` | Move window to workspace |
 | `Super + Alt + G` | Next blur style | `Super + Shift + B` | Toggle bar |
+| `Super + A` | Workspace overview | `Super + ^` | Dropdown terminal |
+| `Print` | Screenshot (region) | `Super + Shift + R` | Record region (again: stop) |
 
 ## What's in here
 
@@ -85,20 +102,36 @@ wallpaper and the whole desktop recolours itself.
 | `.local/bin/hotaru-flyout` | Bar flyouts for sound, Bluetooth and network |
 | `.local/bin/hotaru-fetch` | Terminal greeting (`HOTARU_FETCH_PRIVATE=1` hides user, host and IP) |
 | `.local/bin/hotaru-btop` | Floating btop, opened by clicking the temperatures |
+| `.local/bin/hotaru-daemon` | Battery warnings and charge limit, wallpaper slideshow, night light |
+| `.local/bin/hotaru-overview`, `hotaru-widgets` | Workspace overview, desktop widgets |
+| `.local/bin/hotaru-shot`, `hotaru-record`, `hotaru-osd` | Screenshots with preview, screen recording, volume/brightness OSD |
+| `.local/bin/hotaru-install` | Sets everything up on a fresh install |
 | `.config/kde*`, `.local/share/plasma`, `.config/Code - OSS/` | The older KDE Plasma "Ember" theme and VS Code theme, still usable as a second session |
 
 Generated colour files (`colors.css`, `colors.rasi`, `hyprlock.conf`, …) are not
 tracked: `hotaru-theme apply` writes them.
 
+## Install
+
+On a fresh CachyOS (or Arch) install:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lukaslenhard/dotfiles/main/.local/bin/hotaru-install | bash
+```
+
+It installs the packages, checks out the dotfiles, sets up the charge-limit
+rule and services, and generates all colour files. Safe to re-run.
+
 ## Requirements
 
-On CachyOS:
+To do it by hand instead, on CachyOS:
 
 ```sh
 sudo pacman -S hyprland hyprlock hypridle hyprpolkitagent hyprshot hyprpicker \
     waybar rofi swaync wlogout awww matugen cliphist wl-clipboard \
     alacritty fish starship fastfetch chafa btop pavucontrol bluez-utils \
-    gtk4-layer-shell python-gobject libadwaita python-pillow librsvg \
+    hyprsunset grim slurp jq brightnessctl playerctl gpu-screen-recorder satty \
+    gtk4-layer-shell python-gobject libadwaita python-pillow python-psutil librsvg \
     noto-fonts-cjk ttf-meslo-nerd
 ```
 

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# hotaru-osd 蛍: change brightness / keyboard light / volume and show the level.
+#   hotaru-osd brightness up|down     hotaru-osd kbd up|down|toggle
+#   hotaru-osd volume up|down|mute    hotaru-osd mic mute
+show() {  # icon title percent
+    notify-send -a OSD -u low -t 1200 -i "$1" -h string:x-canonical-private-synchronous:hotaru-osd \
+        -h "int:value:$3" "$2" "$3%"
+}
+case $1 in
+    brightness)
+        case $2 in up) brightnessctl -q -e4 -n2 set 5%+ ;; down) brightnessctl -q -e4 -n2 set 5%- ;; esac
+        p=$(( $(brightnessctl get) * 100 / $(brightnessctl max) ))
+        show display-brightness-symbolic Brightness "$p" ;;
+    kbd)
+        dev=$(brightnessctl -l -m -c leds | grep -m1 kbd_backlight | cut -d, -f1)
+        [[ -n $dev ]] || exit 0
+        max=$(brightnessctl -d "$dev" max); cur=$(brightnessctl -d "$dev" get)
+        case $2 in
+            up)     brightnessctl -q -d "$dev" set 1+ ;;
+            down)   brightnessctl -q -d "$dev" set 1- ;;
+            toggle) brightnessctl -q -d "$dev" set $(( (cur + 1) % (max + 1) )) ;;
+        esac
+        show keyboard-brightness-symbolic "Keyboard light" $(( $(brightnessctl -d "$dev" get) * 100 / max )) ;;
+    volume)
+        case $2 in
+            up)   wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+ ;;
+            down) wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
+            mute) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
+        esac
+        read -r _ v m < <(wpctl get-volume @DEFAULT_AUDIO_SINK@)
+        p=$(awk -v v="$v" 'BEGIN{printf "%d", v*100+0.5}')
+        if [[ $m == "[MUTED]" ]]; then show audio-volume-muted-symbolic Muted 0
+        else show audio-volume-high-symbolic Volume "$p"; fi ;;
+    mic)
+        wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+        if wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -q MUTED; then
+            notify-send -a OSD -u low -t 1200 -i microphone-disabled-symbolic -h string:x-canonical-private-synchronous:hotaru-osd "Microphone off"
+        else
+            notify-send -a OSD -u low -t 1200 -i audio-input-microphone-symbolic -h string:x-canonical-private-synchronous:hotaru-osd "Microphone on"
+        fi ;;
+esac

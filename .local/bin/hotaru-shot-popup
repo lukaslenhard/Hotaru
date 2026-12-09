@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""hotaru-shot-popup 蛍: what to do with a fresh screenshot.
+
+    hotaru-shot-popup <file>         small card bottom-right: preview + actions
+    hotaru-shot-popup --pin <file>   the image as a floating window, always on top
+
+Actions: Edit (satty or swappy, if installed), Pin, Folder, Delete. The card
+closes by itself after a few seconds; hovering keeps it open. The screenshot is
+already saved and on the clipboard when the card appears.
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+_LS = "/usr/lib/libgtk4-layer-shell.so"
+if "--pin" not in sys.argv and os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):
+    os.environ["LD_PRELOAD"] = f"{_LS} {os.environ.get('LD_PRELOAD', '')}".strip()
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import gi  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
+
+HOME = Path.home()
+PALETTE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "hotaru" / "palette.json"
+TIMEOUT = 7  # seconds
+
+
+def palette():
+    p = {"base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "text": "e6dfcb",
+         "subtext": "8a8372", "ember": "d0a06a", "red": "d0685a"}
+    try:
+        p.update(json.loads(PALETTE.read_text()))
+    except (OSError, ValueError):
+        pass
+    return p
+
+
+def css(p):
+    def a(h, alpha):
+        return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
+    return f"""
+    window {{ background: transparent; }}
+    .card {{ background: {a(p['base'], 0.82)}; border: 1px solid {a(p['text'], 0.08)};
+             border-radius: 20px; padding: 12px; color: #{p['text']};
+             font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; }}
+    .shot {{ border-radius: 12px; }}
+    .title {{ font-weight: 700; color: #{p['ember']}; }}
+    .dim {{ color: #{p['subtext']}; font-size: 9pt; }}
+    button {{ background: {a(p['surface'], 0.8)}; color: #{p['text']}; border: none;
+              border-radius: 10px; padding: 6px 10px; box-shadow: none; }}
+    button:hover {{ background: {a(p['ember'], 0.25)}; }}
+    button.danger:hover {{ background: {a(p['red'], 0.35)}; }}
+    progressbar trough {{ min-height: 3px; background: {a(p['surface'], 0.8)}; border-radius: 2px; }}
+    progressbar progress {{ min-height: 3px; background: #{p['ember']}; border-radius: 2px; }}
+    window.pin {{ background: #{p['base']}; }}
+    """
+
+
+def scaled_texture(path, max_w, max_h):
+    pb = GdkPixbuf.Pixbuf.new_from_file(str(path))
+    k = min(max_w / pb.get_width(), max_h / pb.get_height(), 1.0)
+    pb = pb.scale_simple(max(1, int(pb.get_width() * k)), max(1, int(pb.get_height() * k)),
+                         GdkPixbuf.InterpType.BILINEAR)
+    return Gdk.Texture.new_for_pixbuf(pb), pb.get_width(), pb.get_height()
+
+
+def spawn(*cmd):
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+class Popup(Gtk.ApplicationWindow):
+    def __init__(self, app, path):
+        super().__init__(application=app, decorated=False)
+        gi.require_version("Gtk4LayerShell", "1.0")
+        from gi.repository import Gtk4LayerShell as LS
+        self.path = Path(path)
+        LS.init_for_window(self)
+        LS.set_layer(self, LS.Layer.OVERLAY)
+        LS.set_namespace(self, "hotaru-shot")
+        LS.set_anchor(self, LS.Edge.BOTTOM, True)
+        LS.set_anchor(self, LS.Edge.RIGHT, True)
+        LS.set_margin(self, LS.Edge.BOTTOM, 20)
+        LS.set_margin(self, LS.Edge.RIGHT, 20)
+        LS.set_keyboard_mode(self, LS.KeyboardMode.ON_DEMAND)
+
+        tex, w, h = scaled_texture(self.path, 340, 220)
+        pic = Gtk.Picture(paintable=tex, css_classes=["shot"], can_shrink=False)
+        pic.set_size_request(w, h)
+        frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, css_classes=["shot"], halign=Gtk.Align.CENTER)
+        frame.append(pic)
+        click = Gtk.GestureClick()
+        click.connect("released", lambda *_: self.act_open())
+        frame.add_controller(click)
+
+        title = Gtk.Label(label="Screenshot copied", xalign=0, css_classes=["title"], hexpand=True)
+        sub = Gtk.Label(label=f"{self.path.name}", xalign=0, css_classes=["dim"],
+                        ellipsize=3, max_width_chars=34)
+        close = Gtk.Button(label="󰅖")
+        close.connect("clicked", lambda *_: self.close())
+
+        buttons = Gtk.Box(spacing=6, homogeneous=True)
+        editor = shutil.which("satty") or shutil.which("swappy")
+        actions = [("󰐃", "Pin", self.act_pin, None), ("󰉋", "Folder", self.act_folder, None),
+                   ("󰆴", "Delete", self.act_delete, "danger")]
+        if editor:
+            actions.insert(0, ("󰏫", "Edit", self.act_edit, None))
+        for icon, text, cb, cls in actions:
+            b = Gtk.Button(child=Gtk.Label(label=f"{icon}  {text}"))
+            if cls:
+                b.add_css_class(cls)
+            b.connect("clicked", lambda _b, cb=cb: cb())
+            buttons.append(b)
+        self.editor = editor
+
+        self.progress = Gtk.ProgressBar(fraction=1.0)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["card"])
+        head = Gtk.Box(spacing=8)
+        head.append(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, hexpand=True))
+        head.get_first_child().append(title)
+        head.get_first_child().append(sub)
+        head.append(close)
+        for wdg in (head, frame, buttons, self.progress):
+            card.append(wdg)
+        self.set_child(card)
+
+        # auto-close, paused while the pointer is on the card
+        self.left = TIMEOUT * 10
+        self.hover = False
+        motion = Gtk.EventControllerMotion()
+        motion.connect("enter", lambda *_: setattr(self, "hover", True))
+        motion.connect("leave", lambda *_: setattr(self, "hover", False))
+        card.add_controller(motion)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", lambda _c, k, *_: (self.close(), True)[1] if k == Gdk.KEY_Escape else False)
+        self.add_controller(keys)
+        GLib.timeout_add(100, self.tick)
+
+    def tick(self):
+        if not self.hover:
+            self.left -= 1
+            self.progress.set_fraction(max(0, self.left) / (TIMEOUT * 10))
+            if self.left <= 0:
+                self.close()
+                return False
+        return True
+
+    def act_open(self):
+        Gio.AppInfo.launch_default_for_uri(self.path.as_uri(), None)
+        self.close()
+
+    def act_edit(self):
+        if Path(self.editor).name == "satty":
+            spawn(self.editor, "--filename", str(self.path), "--output-filename", str(self.path),
+                  "--copy-command", "wl-copy")
+        else:
+            spawn(self.editor, "-f", str(self.path), "-o", str(self.path))
+        self.close()
+
+    def act_pin(self):
+        spawn(sys.executable, os.path.abspath(__file__), "--pin", str(self.path))
+        self.close()
+
+    def act_folder(self):
+        spawn("nautilus", "--select", str(self.path))
+        self.close()
+
+    def act_delete(self):
+        try:
+            Gio.File.new_for_path(str(self.path)).trash(None)
+        except GLib.Error:
+            self.path.unlink(missing_ok=True)
+        self.close()
+
+
+class Pin(Gtk.ApplicationWindow):
+    """The screenshot as a small always-on-top window (rule: dev.hotaru.Pin)."""
+    def __init__(self, app, path):
+        super().__init__(application=app, title=f"Pinned · {Path(path).name}", css_classes=["pin"])
+        tex, w, h = scaled_texture(path, 520, 400)
+        pic = Gtk.Picture(paintable=tex, can_shrink=True)
+        self.set_default_size(w, h)
+        self.set_child(pic)
+        click = Gtk.GestureClick(button=3)            # right-click closes
+        click.connect("released", lambda *_: self.close())
+        pic.add_controller(click)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", lambda _c, k, *_: (self.close(), True)[1] if k == Gdk.KEY_Escape else False)
+        self.add_controller(keys)
+        self.set_tooltip_text("Right-click or Esc to close · SUPER+drag to move")
+
+
+def main():
+    pin = "--pin" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--pin"]
+    if not args or not Path(args[0]).is_file():
+        print(__doc__)
+        return 2
+    app = Gtk.Application(application_id="dev.hotaru.Pin" if pin else None,
+                          flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def activate(a):
+        provider = Gtk.CssProvider()
+        provider.load_from_string(css(palette()))
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        (Pin if pin else Popup)(a, args[0]).present()
+    app.connect("activate", activate)
+    return app.run([sys.argv[0]])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""hotaru-daemon 蛍: small background jobs of the Hotaru desktop (autostarted).
+
+    battery     notify at the warning / critical level, suspend at the last one
+    slideshow   a new wallpaper from the wallpaper folder every N minutes
+    nightlight  warm colours (hyprsunset) on a schedule or from sunset to sunrise
+
+Everything is configured in ~/.config/hotaru/desktop.json (Hotaru Settings writes
+it); the file is re-read whenever it changes, no restart needed.
+
+    hotaru-daemon            run (one instance; a second start exits)
+    hotaru-daemon status     print what each job would do right now
+"""
+import datetime as dt
+import fcntl
+import json
+import math
+import os
+import random
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+DESKTOP = HOME / ".config" / "hotaru" / "desktop.json"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
+WALL_STATE = CACHE / "ember" / "wallpaper"
+WALLPAPER_SH = HOME / ".config" / "hypr" / "scripts" / "wallpaper.sh"
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+TICK = 30  # seconds
+
+DEFAULTS = {
+    "battery": {"enabled": True, "warn": 20, "critical": 10, "suspend": 5, "charge_limit": 100},
+    "slideshow": {"enabled": False, "minutes": 30},
+    "nightlight": {"mode": "off", "from": "21:00", "to": "07:00",
+                   "lat": 51.0, "lon": 10.0, "temp": 4000},
+}
+
+
+def run(*cmd, timeout=10):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def notify(title, body="", urgency="normal", icon="battery-caution", tag=None):
+    cmd = ["notify-send", "-a", "Hotaru", "-u", urgency, "-i", icon]
+    if tag:
+        cmd += ["-h", f"string:x-canonical-private-synchronous:{tag}"]
+    subprocess.Popen(cmd + [title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def load_config():
+    try:
+        desk = json.loads(DESKTOP.read_text())
+    except (OSError, ValueError):
+        desk = {}
+    return {k: {**v, **(desk.get(k) or {})} for k, v in DEFAULTS.items()}
+
+
+# ── battery ───────────────────────────────────────────────────────────────
+
+def apply_charge_limit(limit):
+    """Stop charging at `limit` %. Needs the udev rule from hotaru-install that makes
+    charge_control_end_threshold writable; silently does nothing otherwise."""
+    for f in Path("/sys/class/power_supply").glob("BAT*/charge_control_end_threshold"):
+        try:
+            if f.read_text().strip() != str(limit):
+                f.write_text(str(limit))
+        except OSError:
+            pass
+
+class Battery:
+    def __init__(self):
+        self.notified = set()     # levels already announced in this discharge
+        self.suspended_at = 0.0
+
+    @staticmethod
+    def read():
+        for bat in sorted(Path("/sys/class/power_supply").glob("BAT*")):
+            try:
+                cap = int((bat / "capacity").read_text())
+                status = (bat / "status").read_text().strip()
+                return cap, status
+            except (OSError, ValueError):
+                continue
+        return None, None
+
+    def tick(self, cfg):
+        apply_charge_limit(int(cfg.get("charge_limit", 100)))
+        cap, status = self.read()
+        if cap is None or not cfg["enabled"]:
+            return
+        if status != "Discharging":
+            self.notified.clear()
+            return
+        if cap <= cfg["suspend"] and time.monotonic() - self.suspended_at > 300:
+            self.suspended_at = time.monotonic()
+            notify("Battery empty", f"{cap}% left: suspending now", "critical", tag="hotaru-battery")
+            time.sleep(5)
+            if self.read()[1] == "Discharging":      # still unplugged after the warning
+                run("systemctl", "suspend")
+        elif cap <= cfg["critical"] and "critical" not in self.notified:
+            self.notified |= {"critical", "warn"}
+            notify("Battery critically low", f"{cap}% left. Plug in now; the laptop suspends at "
+                   f"{cfg['suspend']}%.", "critical", tag="hotaru-battery")
+        elif cap <= cfg["warn"] and "warn" not in self.notified:
+            self.notified.add("warn")
+            notify("Battery low", f"{cap}% left", "normal", tag="hotaru-battery")
+
+    def status(self, cfg):
+        cap, st = self.read()
+        return "no battery" if cap is None else f"{cap}% {st}, warn {cfg['warn']}/{cfg['critical']}%, " \
+                                                f"suspend {cfg['suspend']}%"
+
+
+# ── wallpaper slideshow ───────────────────────────────────────────────────
+def wall_dir():
+    """Same lookup as wallpaper.sh / Hotaru Settings."""
+    try:
+        chosen = json.loads((HOME / ".config/hotaru/settings.json").read_text()).get("wallpaper_dir")
+    except (OSError, ValueError):
+        chosen = None
+    if chosen and Path(chosen).is_dir():
+        return Path(chosen)
+    pics = Path(run("xdg-user-dir", "PICTURES").strip() or HOME / "Pictures")
+    for d in (HOME / "Pictures" / "Wallpapers", pics / "Wallpaper", pics / "Wallpapers"):
+        if d.is_dir():
+            return d
+    return None
+
+
+class Slideshow:
+    def __init__(self):
+        self.last = time.monotonic()
+        self.recent = []
+
+    def tick(self, cfg):
+        if not cfg["enabled"]:
+            self.last = time.monotonic()
+            return
+        if time.monotonic() - self.last < max(1, cfg["minutes"]) * 60:
+            return
+        self.last = time.monotonic()
+        d = wall_dir()
+        if not d:
+            return
+        pics = [p for p in d.iterdir() if p.suffix.lower() in IMAGE_EXT]
+        try:
+            current = WALL_STATE.read_text().strip()
+        except OSError:
+            current = ""
+        fresh = [p for p in pics if str(p) != current and str(p) not in self.recent] or \
+                [p for p in pics if str(p) != current]
+        if not fresh:
+            return
+        pick = random.choice(fresh)
+        self.recent = (self.recent + [str(pick)])[-max(1, len(pics) // 2):]
+        subprocess.Popen([str(WALLPAPER_SH), str(pick)], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+
+    def status(self, cfg):
+        if not cfg["enabled"]:
+            return "off"
+        left = cfg["minutes"] * 60 - (time.monotonic() - self.last)
+        return f"every {cfg['minutes']} min, next in {max(0, round(left / 60))} min"
+
+
+# ── night light ───────────────────────────────────────────────────────────
+def sun_times(lat, lon, day):
+    """Local sunrise and sunset (NOAA approximation, good to a few minutes)."""
+    n = day.timetuple().tm_yday
+    gamma = 2 * math.pi / 365 * (n - 1)
+    eqtime = 229.18 * (0.000075 + 0.001868 * math.cos(gamma) - 0.032077 * math.sin(gamma)
+                       - 0.014615 * math.cos(2 * gamma) - 0.040849 * math.sin(2 * gamma))
+    decl = (0.006918 - 0.399912 * math.cos(gamma) + 0.070257 * math.sin(gamma)
+            - 0.006758 * math.cos(2 * gamma) + 0.000907 * math.sin(2 * gamma)
+            - 0.002697 * math.cos(3 * gamma) + 0.00148 * math.sin(3 * gamma))
+    lat_r = math.radians(lat)
+    cos_ha = (math.cos(math.radians(90.833)) / (math.cos(lat_r) * math.cos(decl))
+              - math.tan(lat_r) * math.tan(decl))
+    if cos_ha >= 1:      # polar night
+        return None, None
+    if cos_ha <= -1:     # midnight sun
+        return dt.time(0, 0), dt.time(23, 59)
+    ha = math.degrees(math.acos(cos_ha))
+    offset = dt.datetime.now().astimezone().utcoffset().total_seconds() / 60
+
+    def at(minutes_utc):
+        m = (minutes_utc + offset) % 1440
+        return dt.time(int(m // 60), int(m % 60))
+    return at(720 - 4 * (lon + ha) - eqtime), at(720 - 4 * (lon - ha) - eqtime)
+
+
+def parse_hm(s, fallback):
+    try:
+        h, m = s.split(":")
+        return dt.time(int(h), int(m))
+    except (ValueError, AttributeError):
+        return fallback
+
+
+def night_window(cfg, now):
+    """(start, end) of the night as times of day, or None when night light is off."""
+    if cfg["mode"] == "schedule":
+        return parse_hm(cfg["from"], dt.time(21)), parse_hm(cfg["to"], dt.time(7))
+    if cfg["mode"] == "sun":
+        rise, sset = sun_times(float(cfg["lat"]), float(cfg["lon"]), now.date())
+        if rise is None:
+            return dt.time(0), dt.time(23, 59)
+        return sset, rise
+    return None
+
+
+def is_night(window, t):
+    start, end = window
+    return (start <= t or t < end) if start > end else (start <= t < end)
+
+
+class NightLight:
+    def __init__(self):
+        self.state = None     # last state we set; manual changes in between are respected
+
+    @staticmethod
+    def running():
+        return bool(run("pgrep", "-x", "hyprsunset").strip())
+
+    def tick(self, cfg):
+        win = night_window(cfg, dt.datetime.now())
+        if win is None:
+            if self.state is not None:            # schedule switched off: leave it as it is
+                self.state = None
+            return
+        night = is_night(win, dt.datetime.now().time())
+        if night == self.state:
+            return
+        self.state = night
+        run("pkill", "-x", "hyprsunset")
+        if night:
+            time.sleep(0.3)
+            subprocess.Popen(["hyprsunset", "-t", str(int(cfg["temp"]))],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+
+    def status(self, cfg):
+        win = night_window(cfg, dt.datetime.now())
+        if win is None:
+            return "off"
+        return (f"{cfg['mode']}: {win[0]:%H:%M} to {win[1]:%H:%M}, now "
+                f"{'night' if is_night(win, dt.datetime.now().time()) else 'day'}")
+
+
+def main(argv):
+    jobs = {"battery": Battery(), "slideshow": Slideshow(), "nightlight": NightLight()}
+    if len(argv) > 1 and argv[1] == "status":
+        cfg = load_config()
+        for name, job in jobs.items():
+            print(f"{name:11} {job.status(cfg[name])}")
+        return 0
+
+    lock = open(CACHE / "hotaru-daemon.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0                                  # already running
+    while True:
+        cfg = load_config()
+        for name, job in jobs.items():
+            try:
+                job.tick(cfg[name])
+            except Exception as e:                # one broken job must not stop the others
+                print(f"hotaru-daemon: {name}: {e}", file=sys.stderr)
+        time.sleep(TICK)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

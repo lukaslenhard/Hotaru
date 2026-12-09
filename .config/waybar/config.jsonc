@@ -16,7 +16,7 @@
 
     "modules-left":   ["custom/launcher", "hyprland/workspaces", "hyprland/window"],
     "modules-center": ["clock", "mpris"],
-    "modules-right":  ["group/sensors", "group/system", "tray", "custom/notifications", "custom/power"],
+    "modules-right":  ["custom/recording", "group/sensors", "group/system", "tray", "custom/notifications", "custom/power"],
 
     // ── left ────────────────────────────────────────────────
     "custom/launcher": {
@@ -73,7 +73,8 @@
         "max-length": 42,
         "player-icons": { "default": "󰎆", "spotify": "", "firefox": "󰈹", "zen": "󰈹" },
         "status-icons": { "paused": "󰏤" },
-        "on-click": "playerctl play-pause",
+        "on-click": "~/.local/bin/hotaru-flyout-open media",
+        "on-click-middle": "playerctl play-pause",
         "on-scroll-up": "playerctl next",
         "on-scroll-down": "playerctl previous"
     },
@@ -173,6 +174,15 @@
         "on-click": "swaync-client -t -sw",
         "on-click-right": "swaync-client -d -sw",
         "escape": true
+    },
+
+    "custom/recording": {
+        // red dot + timer while hotaru-record runs (SUPER+SHIFT+R); hidden otherwise
+        "exec": "~/.local/bin/hotaru-record status",
+        "return-type": "json",
+        "interval": 1,
+        "signal": 9,
+        "on-click": "~/.local/bin/hotaru-record stop"
     },
 
     "custom/power": {

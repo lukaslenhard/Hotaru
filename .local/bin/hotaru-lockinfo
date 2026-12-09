@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# hotaru-lockinfo: one-line status for the lock screen (hyprlock cmd labels).
+#   hotaru-lockinfo battery   "󰁹 52%  ·  3 h 10 min left"   (empty without a battery)
+#   hotaru-lockinfo media     "󰎆  Title  ·  Artist"         (empty when nothing plays)
+case "$1" in
+    battery)
+        for b in /sys/class/power_supply/BAT*; do
+            [[ -r $b/capacity ]] || continue
+            cap=$(<"$b/capacity"); st=$(<"$b/status")
+            icons=(󰂎 󰁺 󰁻 󰁼 󰁽 󰁾 󰁿 󰂀 󰂁 󰂂 󰁹)
+            icon=${icons[$(( (cap + 5) / 10 ))]}
+            [[ $st == Charging ]] && icon=󰂄
+            left=$(upower -i "$(upower -e | grep -m1 BAT)" 2>/dev/null \
+                   | awk -F': +' '/time to (empty|full)/ {gsub(",", ".", $2); print $2; exit}')
+            [[ -n $left ]] && { [[ $st == Charging ]] && left+=" until full" || left+=" left"; }
+            printf "%s %s%%%s" "$icon" "$cap" "${left:+  ·  $left}"
+            exit 0
+        done ;;
+    media)
+        [[ $(playerctl status 2>/dev/null) == Playing ]] || exit 0
+        playerctl metadata --format '󰎆  {{ trunc(title, 40) }}{{ artist ? "  ·  " : "" }}{{ trunc(artist, 30) }}' 2>/dev/null ;;
+esac

@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""hotaru-overview 蛍: all workspaces at a glance (SUPER+A, 4-finger swipe up).
+
+Every workspace of the focused screen is a card: the wallpaper with its windows
+drawn as a floor plan (app icon + title), in their real positions and sizes.
+
+    click a card          go to that workspace
+    click a window        focus it
+    drag a window         move it to another workspace (also onto "+": a new one)
+    1-9 / Esc             jump to a workspace / close
+Run it again to close it.
+"""
+import os
+import sys
+
+_LS = "/usr/lib/libgtk4-layer-shell.so"
+if os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):
+    os.environ["LD_PRELOAD"] = f"{_LS} {os.environ.get('LD_PRELOAD', '')}".strip()
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+import json  # noqa: E402
+import subprocess  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import gi  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk  # noqa: E402
+from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+
+HOME = Path.home()
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
+PALETTE = CACHE / "hotaru" / "palette.json"
+WALL_STATE = CACHE / "ember" / "wallpaper"
+APP_ID = "dev.hotaru.Overview"
+
+
+def hypr(*args):
+    try:
+        return json.loads(subprocess.run(["hyprctl", *args, "-j"], capture_output=True,
+                                         text=True, timeout=3).stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+
+
+def dispatch(lua):
+    subprocess.Popen(["hyprctl", "dispatch", lua], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def palette():
+    p = {"base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "overlay": "26242c",
+         "text": "e6dfcb", "subtext": "8a8372", "ember": "d0a06a", "gold": "e0b050"}
+    try:
+        p.update(json.loads(PALETTE.read_text()))
+    except (OSError, ValueError):
+        pass
+    return p
+
+
+def css(p):
+    def a(h, alpha):
+        return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
+    return f"""
+    window.overview {{ background: {a(p['base'], 0.72)}; }}
+    * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; color: #{p['text']}; }}
+    .heading {{ font-size: 15pt; font-weight: 700; color: #{p['ember']}; }}
+    .hint {{ color: #{p['subtext']}; font-size: 9.5pt; }}
+    .card {{ border-radius: 16px; border: 2px solid {a(p['text'], 0.08)}; background: #{p['mantle']};
+             transition: border-color 150ms ease; }}
+    .card:hover {{ border-color: {a(p['ember'], 0.6)}; }}
+    .card.current {{ border-color: #{p['ember']}; }}
+    .card.drop {{ border-color: #{p['gold']}; background: {a(p['ember'], 0.25)}; }}
+    .card-label {{ font-weight: 700; font-size: 10.5pt; }}
+    .card-label.current {{ color: #{p['ember']}; }}
+    .win {{ background: {a(p['surface'], 0.88)}; border: 1px solid {a(p['text'], 0.12)};
+            border-radius: 8px; }}
+    .win:hover {{ border-color: #{p['ember']}; background: {a(p['overlay'], 0.95)}; }}
+    .win.active {{ border-color: #{p['ember']}; }}
+    .win-title {{ font-size: 8pt; color: #{p['subtext']}; }}
+    .new {{ font-size: 28pt; color: #{p['subtext']}; }}
+    """
+
+
+def app_icon(cls):
+    """Icon for a window class: desktop file first, then the icon theme."""
+    theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+    for name in (cls, cls.lower(), cls.split(".")[-1].lower()):
+        if not name:
+            continue
+        info = Gio.DesktopAppInfo.new(f"{name}.desktop")
+        if info and info.get_icon():
+            return info.get_icon()
+        if theme.has_icon(name):
+            return Gio.ThemedIcon.new(name)
+    return Gio.ThemedIcon.new("application-x-executable")
+
+
+class Overview(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, decorated=False, css_classes=["overview"])
+        LS.init_for_window(self)
+        LS.set_layer(self, LS.Layer.OVERLAY)
+        LS.set_namespace(self, "hotaru-overview")
+        LS.set_keyboard_mode(self, LS.KeyboardMode.EXCLUSIVE)
+        LS.set_exclusive_zone(self, -1)
+        for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+            LS.set_anchor(self, e, True)
+
+        mons = hypr("monitors")
+        self.mon = next((m for m in mons if m.get("focused")), mons[0] if mons else
+                        {"name": "", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 1,
+                         "activeWorkspace": {"id": 1}})
+        for m in Gdk.Display.get_default().get_monitors():
+            if m.get_connector() == self.mon["name"]:
+                LS.set_monitor(self, m)
+        self.scale = self.mon.get("scale", 1) or 1
+        self.mw = self.mon["width"] / self.scale
+        self.mh = self.mon["height"] / self.scale
+        self.wall = None
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_key)
+        self.add_controller(keys)
+        bg = Gtk.GestureClick()
+        bg.connect("released", lambda *_: self.close())
+        self.add_controller(bg)
+
+        self.build()
+
+    @staticmethod
+    def wallpaper_texture(w, h):
+        """The wallpaper cropped to the card's aspect and scaled to exactly w x h."""
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file(WALL_STATE.read_text().strip())
+        except (OSError, GLib.Error):
+            return None
+        sw, sh = pb.get_width(), pb.get_height()
+        if sw / sh > w / h:
+            cw, ch = int(sh * w / h), sh
+        else:
+            cw, ch = sw, int(sw * h / w)
+        pb = pb.new_subpixbuf((sw - cw) // 2, (sh - ch) // 2, cw, ch).scale_simple(
+            w, h, GdkPixbuf.InterpType.BILINEAR)
+        return Gdk.Texture.new_for_pixbuf(pb)
+
+    def workspaces(self):
+        ids = {ws["id"] for ws in hypr("workspaces")
+               if ws.get("id", 0) > 0 and ws.get("monitor") == self.mon["name"]}
+        ids |= set(range(1, 6))
+        return sorted(ids)
+
+    def build(self):
+        clients = [c for c in hypr("clients") if c.get("mapped", True) and not c.get("hidden")]
+        active = (hypr("activewindow") or {}).get("address")
+        current = self.mon.get("activeWorkspace", {}).get("id")
+        ids = self.workspaces()
+        new_id = max(ids) + 1
+
+        cols = min(5, max(3, (len(ids) + 2) // 2))
+        card_w = int(min(400, (self.mw - 160 - (cols - 1) * 24) / cols))
+        card_h = int(card_w * self.mh / self.mw)
+        k = card_w / self.mw
+
+        if self.wall is None or self.wall.get_width() != card_w:
+            self.wall = self.wallpaper_texture(card_w, card_h)
+        grid = Gtk.Grid(column_spacing=24, row_spacing=22, halign=Gtk.Align.CENTER)
+        for i, wid in enumerate(ids + [new_id]):
+            grid.attach(self.card(wid, wid == new_id, wid == current, card_w, card_h, k,
+                                  [c for c in clients if c["workspace"]["id"] == wid], active),
+                        i % cols, i // cols, 1, 1)
+
+        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, halign=Gtk.Align.CENTER)
+        head.append(Gtk.Label(label="Workspaces", css_classes=["heading"]))
+        head.append(Gtk.Label(label="click to go  ·  drag windows to move them  ·  1–9  ·  Esc",
+                              css_classes=["hint"]))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28, valign=Gtk.Align.CENTER,
+                      halign=Gtk.Align.CENTER)
+        box.append(head)
+        box.append(grid)
+        self.set_child(box)
+
+    def card(self, wid, is_new, is_current, w, h, k, wins, active):
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        frame = Gtk.Overlay(css_classes=["card"] + (["current"] if is_current else []),
+                            overflow=Gtk.Overflow.HIDDEN, halign=Gtk.Align.CENTER,
+                            hexpand=False, vexpand=False)
+        frame.set_size_request(w, h)
+        if is_new:
+            frame.set_child(Gtk.Label(label="+", css_classes=["new"]))
+        else:
+            if self.wall:
+                frame.set_child(Gtk.Picture(paintable=self.wall, can_shrink=True))
+            else:
+                frame.set_child(Gtk.Box())
+            plan = Gtk.Fixed()
+            frame.add_overlay(plan)
+            # tiled first, floating on top, like on screen
+            for c in sorted(wins, key=lambda c: (c.get("floating", False), -c.get("focusHistoryID", 0))):
+                x = (c["at"][0] - self.mon["x"]) * k
+                y = (c["at"][1] - self.mon["y"]) * k
+                ww, wh = max(24, c["size"][0] * k), max(18, c["size"][1] * k)
+                plan.put(self.window_box(c, ww, wh, c["address"] == active), max(0, x), max(0, y))
+
+        click = Gtk.GestureClick()
+        click.connect("released", lambda *_: self.go(wid))
+        frame.add_controller(click)
+
+        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop.connect("enter", lambda *_: (frame.add_css_class("drop"), Gdk.DragAction.MOVE)[1])
+        drop.connect("leave", lambda *_: frame.remove_css_class("drop"))
+        drop.connect("drop", lambda _t, addr, *_: self.move(addr, wid))
+        frame.add_controller(drop)
+
+        n = len(wins)
+        text = "New workspace" if is_new else f"{wid}" + (f"  ·  {n} window{'s' if n != 1 else ''}" if n else "")
+        outer.append(frame)
+        outer.append(Gtk.Label(label=text, css_classes=["card-label"] + (["current"] if is_current else [])))
+        return outer
+
+    def window_box(self, c, w, h, is_active):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER,
+                      css_classes=["win"] + (["active"] if is_active else []))
+        box.set_size_request(int(w), int(h))
+        size = int(max(14, min(48, min(w, h) * 0.42)))
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER,
+                        vexpand=True)
+        inner.append(Gtk.Image(gicon=app_icon(c.get("class", "")), pixel_size=size))
+        if h > 60 and w > 90:
+            inner.append(Gtk.Label(label=c.get("title", ""), css_classes=["win-title"],
+                                   ellipsize=3, max_width_chars=max(4, int(w / 7))))
+        box.append(inner)
+        box.set_tooltip_text(f"{c.get('class', '')}\n{c.get('title', '')}")
+
+        click = Gtk.GestureClick()
+        click.connect("released", lambda g, *_: (g.set_state(Gtk.EventSequenceState.CLAIMED),
+                                                 self.focus(c["address"])))
+        box.add_controller(click)
+
+        drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(c["address"]))
+        drag.connect("drag-begin", lambda src, _d: src.set_icon(
+            Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).lookup_by_gicon(
+                app_icon(c.get("class", "")), 48, 1, Gtk.TextDirection.NONE, 0), 24, 24))
+        box.add_controller(drag)
+        return box
+
+    # actions
+    def go(self, wid):
+        dispatch(f'hl.dsp.focus({{ workspace = {wid} }})')
+        self.close()
+
+    def focus(self, address):
+        dispatch(f'hl.dsp.focus({{ window = "address:{address}" }})')
+        self.close()
+
+    def move(self, address, wid):
+        dispatch(f'hl.dsp.window.move({{ workspace = {wid}, follow = false, window = "address:{address}" }})')
+        GLib.timeout_add(120, lambda: (self.build(), False)[1])
+        return True
+
+    def on_key(self, _c, keyval, _code, _state):
+        if keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        name = Gdk.keyval_name(keyval) or ""
+        if name.isdigit() and name != "0":
+            self.go(int(name))
+            return True
+        return False
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+        self.provider = Gtk.CssProvider()
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.provider,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def do_activate(self):
+        win = self.get_active_window()
+        if win:                      # second launch: toggle off
+            win.close()
+            return
+        self.provider.load_from_string(css(palette()))
+        Overview(self).present()
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv[:1]))

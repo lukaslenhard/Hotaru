@@ -15,6 +15,7 @@ b(M .. " + Return",      exec(terminal),                         { desc = "Termi
 b(M .. " + Space",       exec(launcher),                         { desc = "App launcher" })
 b(M .. " + R",           exec("rofi -show run"),                 { desc = "Run command" })
 b(M .. " + Tab",         exec("rofi -show window"),              { desc = "Window switcher" })
+b(M .. " + A",           exec(os.getenv("HOME") .. "/.local/bin/hotaru-overview"), { desc = "Workspace overview" })
 b(M .. " + E",           exec(files),                            { desc = "Files" })
 b(M .. " + B",           exec(browser),                          { desc = "Browser" })
 b(M .. " + V",           exec(S .. "clipboard.sh"),              { desc = "Clipboard history" })
@@ -33,10 +34,15 @@ b(M .. " + ALT + G",         function() look.cycle_blur(1)  end, { desc = "Next 
 b(M .. " + ALT + SHIFT + G", function() look.cycle_blur(-1) end, { desc = "Previous blur variant" })
 
 -- ── Screenshots ──────────────────────────────────────────────────────────
-b("Print",               exec("hyprshot -m region -o ~/Pictures/Screenshots"), { desc = "Screenshot region" })
-b("SHIFT + Print",       exec("hyprshot -m window -o ~/Pictures/Screenshots"), { desc = "Screenshot window" })
-b("CTRL + Print",        exec("hyprshot -m output -o ~/Pictures/Screenshots"), { desc = "Screenshot monitor" })
-b(M .. " + SHIFT + S",   exec("hyprshot -m region --clipboard-only"),         { desc = "Region to clipboard" })
+local shot   = os.getenv("HOME") .. "/.local/bin/hotaru-shot "
+local record = os.getenv("HOME") .. "/.local/bin/hotaru-record "
+b("Print",               exec(shot .. "region"),       { desc = "Screenshot region" })
+b("SHIFT + Print",       exec(shot .. "window"),       { desc = "Screenshot window" })
+b("CTRL + Print",        exec(shot .. "output"),       { desc = "Screenshot monitor" })
+b(M .. " + SHIFT + S",   exec(shot .. "region"),       { desc = "Screenshot region" })
+b(M .. " + CTRL + S",    exec(shot .. "clip"),         { desc = "Region to clipboard only" })
+b(M .. " + SHIFT + R",   exec(record .. "region"),     { desc = "Record region (again: stop)" })
+b(M .. " + ALT + R",     exec(record .. "screen"),     { desc = "Record screen (again: stop)" })
 
 -- ── Windows ──────────────────────────────────────────────────────────────
 b(M .. " + Q",           hl.dsp.window.close(),                     { desc = "Close window" })
@@ -71,12 +77,30 @@ b(M .. " + CTRL + left",  hl.dsp.focus({ workspace = "e-1" }), { desc = "Previou
 b(M .. " + S",           hl.dsp.workspace.toggle_special("scratch"),           { desc = "Scratchpad" })
 b(M .. " + ALT + S",     hl.dsp.window.move({ workspace = "special:scratch" }), { desc = "Send to scratchpad" })
 
+-- Dropdown terminal on the key left of 1 (^ on German, ` on US keyboards)
+local function dropdown()
+    for _, w in ipairs(hl.get_windows()) do
+        if w.class == "hotaru-dropdown" then
+            hl.dispatch(hl.dsp.workspace.toggle_special("dropdown"))
+            return
+        end
+    end
+    hl.exec_cmd("alacritty --class hotaru-dropdown")
+end
+b(M .. " + code:49",     dropdown,                                             { desc = "Dropdown terminal" })
+
 -- ── Media / volume ───────────────────────────────────────────────────────
 local L = { locked = true, repeating = true }
-b("XF86AudioRaiseVolume", exec("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"), L)
-b("XF86AudioLowerVolume", exec("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"),      L)
-b("XF86AudioMute",        exec("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),     { locked = true })
-b("XF86AudioMicMute",     exec("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),   { locked = true })
+local osd = os.getenv("HOME") .. "/.local/bin/hotaru-osd "
+b("XF86AudioRaiseVolume",  exec(osd .. "volume up"),       L)
+b("XF86AudioLowerVolume",  exec(osd .. "volume down"),     L)
+b("XF86AudioMute",         exec(osd .. "volume mute"),     { locked = true })
+b("XF86AudioMicMute",      exec(osd .. "mic mute"),        { locked = true })
+b("XF86MonBrightnessUp",   exec(osd .. "brightness up"),   L)
+b("XF86MonBrightnessDown", exec(osd .. "brightness down"), L)
+b("XF86KbdBrightnessUp",   exec(osd .. "kbd up"),          L)
+b("XF86KbdBrightnessDown", exec(osd .. "kbd down"),        L)
+b("XF86KbdLightOnOff",     exec(osd .. "kbd toggle"),      { locked = true })
 b("XF86AudioNext",        exec("playerctl next"),       { locked = true })
 b("XF86AudioPrev",        exec("playerctl previous"),   { locked = true })
 b("XF86AudioPlay",        exec("playerctl play-pause"), { locked = true })

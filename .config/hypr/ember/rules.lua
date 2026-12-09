@@ -86,6 +86,9 @@ local glass_layers = {
     { ns = "swaync-control-center",      ignore = 0.10 },
     { ns = "swaync-notification-window", ignore = 0.10 },
     { ns = "logout_dialog",              ignore = 0.0  },   -- wlogout
+    { ns = "hotaru-shot",                ignore = 0.10 },   -- screenshot popup (hotaru-shot)
+    { ns = "hotaru-overview",            ignore = 0.0  },   -- workspace overview (hotaru-overview)
+    { ns = "hotaru-widgets",             ignore = 0.10 },   -- desktop widgets (hotaru-widgets)
 }
 for _, l in ipairs(glass_layers) do
     hl.layer_rule({
@@ -123,3 +126,24 @@ hl.layer_rule({
 
 -- Special workspace ("scratchpad") gets a bit more breathing room
 hl.workspace_rule({ workspace = "special:scratch", gaps_out = 60 })
+
+-- ── Hotaru extras ────────────────────────────────────────────────────────
+-- Dropdown terminal (SUPER + the key left of 1): lives on its own special workspace
+hl.window_rule({
+    name   = "dropdown-terminal",
+    match  = { class = "^hotaru-dropdown$" },
+    float  = true,
+    size   = "monitor_w*0.72 monitor_h*0.55",
+    move   = "(monitor_w-window_w)/2 50",
+    workspace = "special:dropdown",
+})
+
+-- Pinned screenshots (hotaru-shot "Pin"): float on top of everything, everywhere
+hl.window_rule({
+    name  = "screenshot-pin",
+    match = { class = "^dev\\.hotaru\\.Pin$" },
+    float = true,
+    pin   = true,
+    no_initial_focus = true,
+    move  = "monitor_w-window_w-24 70",
+})
