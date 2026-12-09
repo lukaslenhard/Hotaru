@@ -19,11 +19,16 @@ button {
     background-size: 22%;
     transition: all 220ms cubic-bezier(.16, 1, .3, 1);
 }
-button:focus, button:hover {
+/* mouse over: lit up */
+button:hover {
     color: @base;
     background-color: alpha(@ember, 0.85);
     border-color: alpha(@gold, 0.9);
     background-size: 26%;
 }
+/* keyboard focus (arrow keys, Enter): only an outline, so it never looks
+   like a second selection next to the one under the mouse */
+button:focus { border: 2px solid alpha(@ember, 0.9); }
+button:focus:hover { border-color: alpha(@gold, 0.9); }
 
 #shutdown:hover { background-color: alpha(@red, 0.85); border-color: @red; }
