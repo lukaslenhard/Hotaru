@@ -1,0 +1,9 @@
+[Unit]
+Description=Hotaru Update: look for updates
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/hotaru-update check --due
+# keep the "Update now" notification alive after the check has finished
+KillMode=process

@@ -306,6 +306,7 @@ class HotaruWindow(Adw.ApplicationWindow):
         ("input", "Input", "input-mouse-symbolic", "page_input"),
         ("displays", "Displays", "video-display-symbolic", "page_displays"),
         ("power", "Power", "battery-good-symbolic", "page_power"),
+        ("updates", "Updates", "software-update-available-symbolic", "page_updates"),
         ("capture", "Screenshots", "camera-photo-symbolic", "page_capture"),
         ("apps", "App themes", "preferences-desktop-apps-symbolic", "page_apps"),
         ("terminal", "Terminal", "utilities-terminal-symbolic", "page_terminal"),
@@ -1542,6 +1543,35 @@ class HotaruWindow(Adw.ApplicationWindow):
         g.add(self.launch_row("Clipboard history", "SUPER+V  ·  Alt+Del removes an entry",
                               [str(Path.home() / ".config/hypr/scripts/clipboard.sh")]))
         g.add(Adw.ActionRow(title="Dropdown terminal", subtitle="SUPER+^ shows and hides it"))
+        page.add(g)
+        return page
+
+    # ── updates ──────────────────────────────────────────────────────────
+    def page_updates(self):
+        page = Adw.PreferencesPage()
+        tool = str(Path.home() / ".local/bin/hotaru-update")
+        try:
+            st = json.loads(sh(tool, "json") or "{}")
+        except ValueError:
+            st = {}
+        n = sum(len(st.get(k, [])) for k in ("repo", "aur", "flatpak"))
+        g = Adw.PreferencesGroup(title="Hotaru Update",
+                                 description="The icon in the bar shows the state; click it for the list.")
+        g.add(self.launch_row(f"Update now ({n} available)" if n else "Open the updater",
+                              "Shows Arch news, updates repos, AUR and Flatpak, then cleans up",
+                              [tool], "software-update-available-symbolic"))
+        g.add(self.launch_row("Check now", "Also: right-click the icon in the bar",
+                              [tool, "check"], "view-refresh-symbolic"))
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Checking")
+        g.add(self.d_combo("updates.hours", 1, "Look for updates every",
+                           [(1, "hour"), (3, "3 hours"), (6, "6 hours"), (12, "12 hours"), (24, "day")]))
+        g.add(self.d_switch("updates.notify", True, "Notify about new updates"))
+        g.add(self.d_switch("updates.aur", True, "Include AUR packages",
+                            "Via " + ("paru" if shutil.which("paru") else "yay" if shutil.which("yay")
+                                      else "an AUR helper (none installed)")))
+        g.add(self.d_switch("updates.flatpak", True, "Include Flatpak apps"))
         page.add(g)
         return page
 

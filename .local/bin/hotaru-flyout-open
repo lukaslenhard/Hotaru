@@ -1,4 +1,4 @@
 #!/bin/sh
-# Open/close a Hotaru flyout (network | bluetooth | sound | brightness | battery | media).
+# Open/close a Hotaru flyout (network | bluetooth | sound | brightness | battery | media | updates).
 # Fast path: ask the resident hotaru-flyout daemon over D-Bus; otherwise start it.
 gapplication action dev.hotaru.Flyout open "'$1'" 2>/dev/null || exec "$HOME/.local/bin/hotaru-flyout" "$1"

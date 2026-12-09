@@ -22,7 +22,7 @@ PACKAGES=(
     xdg-desktop-portal-hyprland waybar rofi rofi-calc rofi-emoji swaync wlogout awww
     # glue
     matugen cliphist wl-clipboard grim slurp jq socat inotify-tools brightnessctl playerctl
-    libnotify xdg-user-dirs power-profiles-daemon
+    libnotify xdg-user-dirs power-profiles-daemon pacman-contrib
     # screen recording + screenshot editing
     gpu-screen-recorder satty
     # Hotaru's own GTK tools
@@ -91,6 +91,10 @@ for svc in bluetooth NetworkManager power-profiles-daemon; do
     systemctl is-enabled "$svc" >/dev/null 2>&1 || sudo systemctl enable --now "$svc" || true
 done
 have pywalfox && pywalfox install >/dev/null 2>&1 || true
+# updates: hotaru-update replaces cachy-update / arch-update
+systemctl --user daemon-reload
+systemctl --user enable --now hotaru-update.timer || true
+systemctl --user mask --now arch-update.timer >/dev/null 2>&1 || true
 
 # ── theme ────────────────────────────────────────────────────────────────
 say "Theme"

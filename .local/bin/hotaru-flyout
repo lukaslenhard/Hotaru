@@ -42,7 +42,7 @@ HOME = Path.home()
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
 PALETTE = CACHE / "hotaru" / "palette.json"
 APP_ID = "dev.hotaru.Flyout"
-PAGES = ("network", "bluetooth", "sound", "brightness", "battery", "media")
+PAGES = ("network", "bluetooth", "sound", "brightness", "battery", "media", "updates")
 WIDTH = 420
 
 KOHAKU = {"base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "overlay": "26242c",
@@ -1198,8 +1198,105 @@ def shutil_which(cmd):
     return shutil.which(cmd) is not None
 
 
+class UpdatesPage(Page):
+    """Pending updates from hotaru-update: what, from where, and buttons to act."""
+    title, icon = "Updates", "󰚰"
+    footer = ("Update settings", (SETTINGS_APP, "--page", "updates"))
+    TOOL = str(HOME / ".local/bin/hotaru-update")
+    SOURCES = (("repo", "REPOSITORIES", "󰏗"), ("aur", "AUR", "󰣇"), ("flatpak", "FLATPAK", "󰏖"))
+
+    def __init__(self, fly):
+        self.header_count = label("", "title", ellipsize=False)
+        super().__init__(fly)
+        self.header_suffix = self.header_count
+        self.timer = GLib.timeout_add_seconds(2, self.refresh)
+        self.last = None
+
+    def state(self):
+        try:
+            return json.loads(run(self.TOOL, "json", timeout=10))
+        except ValueError:
+            return {}
+
+    @staticmethod
+    def ago(ts):
+        if not ts:
+            return "never checked"
+        m = int((time.time() - ts) // 60)
+        if m < 1:
+            return "checked just now"
+        if m < 60:
+            return f"checked {m} min ago"
+        return f"checked {m // 60} h ago" if m < 1440 else f"checked {m // 1440} d ago"
+
+    def build(self):
+        st = self.last = self.state()
+        n = sum(len(st.get(k, [])) for k, *_ in self.SOURCES)
+        busy = st.get("busy", "")
+        self.header_count.set_label(str(n) if n else "")
+
+        if busy:
+            head = ("󰓦", "Checking for updates…" if busy == "checking" else "Updating…", "")
+        elif n:
+            head = ("󰚰", f"{n} update{'s' if n != 1 else ''} available", self.ago(st.get("checked")))
+        else:
+            head = ("󰄬", "Everything is up to date", self.ago(st.get("checked")))
+        self.body.append(hbox(glyph(head[0], *(["active"] if n and not busy else [])),
+                              texts(head[1], head[2], bool(n) and not busy), cls="card"))
+        if st.get("reboot"):
+            self.body.append(row("󰜉", "Restart to finish", "a new kernel was installed",
+                                 suffix=pill("Restart", lambda: spawn("systemctl", "reboot"))))
+
+        lst = vbox(spacing=0)
+        for key, name, icon in self.SOURCES:
+            pk = st.get(key, [])
+            if not pk:
+                continue
+            lst.append(section(f"{name}  ·  {len(pk)}"))
+            for p in pk:
+                ver = f"{p['old']}  →  {p['new']}" if p.get("old") else p.get("new", "")
+                lst.append(row(icon, p["name"], ver))
+        if n:
+            sc = Gtk.ScrolledWindow(child=lst, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                    propagate_natural_height=True, max_content_height=340)
+            self.body.append(sc)
+
+        acts = hbox(spacing=6)
+        up = pill("󰚰  Update now", self.update, "pill")
+        up.set_hexpand(True)
+        if n and not busy:
+            up.add_css_class("on")
+        up.set_sensitive(not busy)
+        chk = pill("󰑐  Check again", self.check)
+        chk.set_hexpand(True)
+        chk.set_sensitive(not busy)
+        acts.append(up)
+        acts.append(chk)
+        self.body.append(acts)
+
+    def update(self):
+        spawn(self.TOOL)
+        self.fly.app.close()
+
+    def check(self):
+        spawn(self.TOOL, "check")
+        GLib.timeout_add(300, lambda: (self.rebuild(), False)[1])
+
+    def refresh(self):
+        if self.fly.page is not self:
+            return False
+        st = self.state()
+        if st != self.last:
+            self.rebuild()
+        return True
+
+    def close(self):
+        GLib.source_remove(self.timer)
+
+
 PAGE_CLASSES = {"network": NetworkPage, "bluetooth": BluetoothPage, "sound": SoundPage,
-                "brightness": BrightnessPage, "battery": BatteryPage, "media": MediaPage}
+                "brightness": BrightnessPage, "battery": BatteryPage, "media": MediaPage,
+                "updates": UpdatesPage}
 
 
 # ── the flyout window + click-outside catchers ───────────────────────────

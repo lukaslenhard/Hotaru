@@ -116,3 +116,10 @@ window#waybar.empty #window { background: transparent; border-color: transparent
 #custom-recording { color: @red; padding: 0 10px; font-weight: 700; }
 #custom-recording.recording { animation: rec-pulse 1.2s ease-in-out infinite alternate; }
 @keyframes rec-pulse { to { color: alpha(@red, 0.45); } }
+
+/* hotaru-update */
+#custom-updates { padding: 0 10px; }
+#custom-updates.uptodate { color: alpha(@text, 0.45); }
+#custom-updates.updates { color: @ember; }
+#custom-updates.reboot { color: @gold; }
+#custom-updates.checking, #custom-updates.updating { color: @subtext; }

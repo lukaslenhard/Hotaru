@@ -59,6 +59,10 @@ wallpaper and the whole desktop recolours itself.
 - **Workspace overview** (`Super + A`, 3 fingers up): all workspaces with their
   windows; drag windows between them. 3-finger swipes switch workspaces.
 - **Desktop widgets:** clock, calendar and system stats on the wallpaper.
+- **Hotaru Update** (replaces cachy-update): an icon in the bar shows whether
+  updates are waiting; click for the list (repos, AUR, Flatpak), middle-click
+  to update. The updater shows Arch news first and cleans up afterwards
+  (orphans, `.pacnew` files, package cache, restart after a new kernel).
 - **Lock screen** with wallpaper, battery and what's playing; **media flyout**
   with cover art; **dropdown terminal** (`Super + ^`); clipboard history with
   image previews.
@@ -105,6 +109,7 @@ wallpaper and the whole desktop recolours itself.
 | `.local/bin/hotaru-daemon` | Battery warnings and charge limit, wallpaper slideshow, night light |
 | `.local/bin/hotaru-overview`, `hotaru-widgets` | Workspace overview, desktop widgets |
 | `.local/bin/hotaru-shot`, `hotaru-record`, `hotaru-osd` | Screenshots with preview, screen recording, volume/brightness OSD |
+| `.local/bin/hotaru-update`, `.config/systemd/user/hotaru-update.*` | Update checker (timer), bar icon and updater |
 | `.local/bin/hotaru-install` | Sets everything up on a fresh install |
 | `.config/kde*`, `.local/share/plasma`, `.config/Code - OSS/` | The older KDE Plasma "Ember" theme and VS Code theme, still usable as a second session |
 

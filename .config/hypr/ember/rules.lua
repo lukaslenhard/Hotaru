@@ -147,3 +147,6 @@ hl.window_rule({
     no_initial_focus = true,
     move  = "monitor_w-window_w-24 70",
 })
+
+hl.window_rule({ name = "hotaru-update", match = { class = "^hotaru-update$" }, float = true,
+    size = "monitor_w*0.55 monitor_h*0.65", center = true })

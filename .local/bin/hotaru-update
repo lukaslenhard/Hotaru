@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# hotaru-update 蛍: update checker and updater (replaces cachy-update).
+#
+#   hotaru-update              open the updater in a terminal window
+#   hotaru-update check        look for updates now (repos, AUR, Flatpak); notify if new
+#   hotaru-update check --due  the same, but only if the interval has passed (timer)
+#   hotaru-update status       JSON for the bar
+#   hotaru-update json         full state for the flyout
+#   hotaru-update apply        the interactive update itself (what the window runs)
+#
+# Settings (Hotaru Settings > Updates) in ~/.config/hotaru/desktop.json:
+#   "updates": { "hours": 1, "aur": true, "flatpak": true, "notify": true }
+# Checks run from hotaru-update.timer (systemd --user), in every session.
+set -uo pipefail
+
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/hotaru-update"
+DESK="$HOME/.config/hotaru/desktop.json"
+mkdir -p "$STATE"
+
+conf() { local v; v=$(jq -r ".updates.$1 // empty" "$DESK" 2>/dev/null); echo "${v:-$2}"; }
+bar()  { pkill -RTMIN+10 -x waybar 2>/dev/null || true; }
+aur_helper() { command -v paru || command -v yay || true; }
+reboot_needed() { [[ ! -f /usr/lib/modules/$(uname -r)/vmlinuz ]]; }
+count() { cat "$STATE"/{repo,aur,flatpak} 2>/dev/null | grep -c . ; }
+set_busy() { if [[ -n ${1:-} ]]; then echo "$1" > "$STATE/busy"; else rm -f "$STATE/busy"; fi; bar; }
+busy() {   # "checking" / "updating", ignoring leftovers of a crashed run
+    [[ -f $STATE/busy ]] || return 1
+    local pid; pid=$(cut -d' ' -f2 "$STATE/busy" 2>/dev/null)
+    if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then cut -d' ' -f1 "$STATE/busy"; return 0; fi
+    rm -f "$STATE/busy"; return 1
+}
+
+# ── check ────────────────────────────────────────────────────────────────
+check() {
+    if [[ ${1:-} == --due ]]; then
+        local last; last=$(cat "$STATE/checked" 2>/dev/null || echo 0)
+        (( $(date +%s) - last >= $(conf hours 1) * 3600 )) || exit 0
+    fi
+    busy >/dev/null && exit 0
+    set_busy "checking $$"
+    trap 'set_busy ""' EXIT
+    local before; before=$(cat "$STATE"/{repo,aur,flatpak} 2>/dev/null | awk '{print $1, $NF}' | sort)
+
+    local repo rc
+    repo=$(checkupdates 2>/dev/null); rc=$?
+    # 0 = updates, 2 = none; anything else (offline, db lock): keep the last result
+    if (( rc == 0 || rc == 2 )); then printf '%s\n' "$repo" | grep . > "$STATE/repo.new"; mv -f "$STATE/repo.new" "$STATE/repo"
+    else echo "checkupdates failed ($rc), keeping the last result" >&2; fi
+
+    local helper; helper=$(aur_helper)
+    if [[ $(conf aur true) == true && -n $helper ]]; then
+        # "name old -> new [age]": keep the first four fields
+        "$helper" -Qua 2>/dev/null | grep -v '\[ignored\]' | awk 'NF >= 4 {print $1, $2, $3, $4}' > "$STATE/aur.new"
+        mv -f "$STATE/aur.new" "$STATE/aur"
+    else : > "$STATE/aur"; fi
+
+    if [[ $(conf flatpak true) == true ]] && command -v flatpak >/dev/null; then
+        flatpak remote-ls --updates --columns=application,branch,version 2>/dev/null |
+            awk -F'\t' 'NF {print $1 "//" $2, "->", ($3 == "" ? "latest" : $3)}' > "$STATE/flatpak.new"
+        mv -f "$STATE/flatpak.new" "$STATE/flatpak"
+    else : > "$STATE/flatpak"; fi
+
+    date +%s > "$STATE/checked"
+    local after n
+    after=$(cat "$STATE"/{repo,aur,flatpak} 2>/dev/null | awk '{print $1, $NF}' | sort)
+    n=$(count)
+    if [[ $(conf notify true) == true ]] && (( n > 0 )) && [[ -n $(comm -13 <(echo "$before") <(echo "$after")) ]]; then
+        setsid -f bash -c '
+            a=$(notify-send -a "Hotaru Update" -i system-software-update -h string:x-canonical-private-synchronous:hotaru-update \
+                -A "update=Update now" -A "show=Show" "$1 update$2 available" "$3")
+            case $a in update) exec "$0" ;; show) exec ~/.local/bin/hotaru-flyout-open updates ;; esac
+        ' "$0" "$n" "$( ((n == 1)) || echo s)" "$(cat "$STATE"/{repo,aur,flatpak} | awk '{print $1}' | head -6 | paste -sd ' ')" \
+            >/dev/null 2>&1
+    fi
+}
+
+# ── bar + flyout ─────────────────────────────────────────────────────────
+status() {
+    local b n tip
+    n=$(count)
+    if b=$(busy); then
+        printf '{"text": "󰓦", "class": "%s", "tooltip": "%s…"}\n' "$b" "${b^}"
+        return
+    fi
+    if reboot_needed; then
+        printf '{"text": "󰜉", "class": "reboot", "tooltip": "Restart to finish the update (new kernel)"}\n'
+        return
+    fi
+    if (( n > 0 )); then
+        tip=$(cat "$STATE"/{repo,aur,flatpak} 2>/dev/null | awk '{print $1}' | head -15 | paste -sd ',' | sed 's/,/\\n/g')
+        (( n > 15 )) && tip+="\\n… and $((n - 15)) more"
+        printf '{"text": "󰚰", "class": "updates", "tooltip": "%d update%s\\n\\n%s\\n\\nclick: details  ·  middle: update now  ·  right: check again", "alt": "%d"}\n' \
+            "$n" "$( ((n == 1)) || echo s)" "$tip" "$n"
+    else
+        printf '{"text": "󰏗", "class": "uptodate", "tooltip": "Up to date\\n\\nright-click: check again"}\n'
+    fi
+}
+
+json() {
+    local b; b=$(busy) || b=""
+    jq -n --arg busy "$b" --argjson checked "$(cat "$STATE/checked" 2>/dev/null || echo 0)" \
+        --argjson reboot "$(reboot_needed && echo true || echo false)" \
+        --rawfile repo <(cat "$STATE/repo" 2>/dev/null) --rawfile aur <(cat "$STATE/aur" 2>/dev/null) \
+        --rawfile flatpak <(cat "$STATE/flatpak" 2>/dev/null) \
+        'def parse: split("\n") | map(select(length > 0) | split(" ") | {name: .[0], old: (if length > 3 then .[1] else "" end), new: .[-1]});
+         {busy: $busy, checked: $checked, reboot: $reboot,
+          repo: ($repo | parse), aur: ($aur | parse), flatpak: ($flatpak | parse)}'
+}
+
+# ── apply (interactive) ──────────────────────────────────────────────────
+B=$'\e[1m'; A=$'\e[1;33m'; D=$'\e[2m'; R=$'\e[1;31m'; G=$'\e[1;32m'; X=$'\e[0m'
+step() { printf '\n%s蛍 %s%s\n' "$A" "$*" "$X"; }
+ask()  { local r; read -rp "$(printf '%s%s%s ' "$B" "$1" "$X")" r; [[ ${r:-$2} =~ ^[YyJj] ]]; }
+
+news() {   # Arch Linux news since the last update: read these before updating
+    local since; since=$(cat "$STATE/updated" 2>/dev/null || echo $(( $(date +%s) - 14 * 86400 )))
+    curl -fsS --max-time 8 https://archlinux.org/feeds/news/ 2>/dev/null | python3 -c '
+import sys, email.utils, xml.etree.ElementTree as ET
+since = int(sys.argv[1])
+try:
+    items = ET.fromstring(sys.stdin.read()).iter("item")
+except ET.ParseError:
+    sys.exit()
+for it in items:
+    t = email.utils.parsedate_to_datetime(it.findtext("pubDate")).timestamp()
+    if t > since:
+        print(f"{it.findtext(\"title\")}\t{it.findtext(\"link\")}")
+' "$since"
+}
+
+apply() {
+    printf '%s\n   蛍  Hotaru Update%s\n' "$A" "$X"
+    printf '%sLooking for updates…%s\n' "$D" "$X"
+    "$0" check >/dev/null 2>&1
+
+    local n; n=$(count)
+    local items; items=$(news)
+    if [[ -n $items ]]; then
+        step "Arch Linux news since your last update"
+        while IFS=$'\t' read -r title link; do
+            printf '  %s•%s %s\n    %s%s%s\n' "$A" "$X" "$title" "$D" "$link" "$X"
+        done <<< "$items"
+        printf '\n  %sSome news need manual steps. Read them before updating.%s\n' "$D" "$X"
+    fi
+
+    if (( n == 0 )); then
+        step "Everything is up to date"
+    else
+        step "$n update$( ((n == 1)) || echo s)"
+        for src in repo aur flatpak; do
+            [[ -s $STATE/$src ]] || continue
+            printf '\n  %s%s%s\n' "$B" "$(case $src in repo) echo Repositories;; aur) echo AUR;; flatpak) echo Flatpak;; esac)" "$X"
+            awk -v d="$D" -v x="$X" '{ old = (NF > 3 ? $2 : ""); printf "    %-34s %s%s → %s%s\n", $1, d, old, $NF, x }' "$STATE/$src"
+        done
+        echo
+        if ask "Update now? [Y/n]" y; then
+            set_busy "updating $$"
+            trap 'set_busy ""' EXIT
+            local failed=""
+            if [[ -s $STATE/repo ]]; then
+                step "Packages"
+                sudo pacman -Syu || failed=1
+            fi
+            if [[ -z $failed && -s $STATE/aur && -n $(aur_helper) ]]; then
+                step "AUR"
+                "$(aur_helper)" -Sua || failed=1
+            fi
+            if [[ -s $STATE/flatpak ]]; then
+                step "Flatpak"
+                flatpak update -y || failed=1
+            fi
+            set_busy ""; trap - EXIT
+            if [[ -n $failed ]]; then
+                printf '\n%sSomething went wrong, see above.%s\n' "$R" "$X"
+            else
+                date +%s > "$STATE/updated"
+                printf '\n%sDone.%s\n' "$G" "$X"
+                aftercare
+            fi
+        fi
+    fi
+    "$0" check >/dev/null 2>&1
+    bar
+    echo
+    read -rsn1 -p "$(printf '%sPress any key to close%s' "$D" "$X")"
+}
+
+aftercare() {
+    local orphans; orphans=$(pacman -Qdtq 2>/dev/null)
+    if [[ -n $orphans ]]; then
+        step "Packages nothing needs any more"
+        printf '  %s\n' $orphans
+        ask "Remove them? [y/N]" n && sudo pacman -Rns $orphans
+    fi
+    local pacnew; pacnew=$(pacdiff -o 2>/dev/null)
+    if [[ -n $pacnew ]]; then
+        step "New config files to merge (.pacnew)"
+        printf '  %s\n' $pacnew
+        printf '  %sMerge them with: sudo DIFFPROG=meld pacdiff  (or code --diff)%s\n' "$D" "$X"
+    fi
+    if command -v paccache >/dev/null; then
+        local size; size=$(du -sh /var/cache/pacman/pkg 2>/dev/null | cut -f1)
+        step "Package cache: ${size:-?}"
+        ask "Keep only the last 2 versions of each package? [Y/n]" y &&
+            sudo paccache -rk2 && sudo paccache -ruk0
+    fi
+    if reboot_needed; then
+        step "A new kernel was installed: restart to use it"
+        ask "Restart now? [y/N]" n && systemctl reboot
+    fi
+}
+
+open_window() {
+    if hyprctl clients -j 2>/dev/null | jq -e '.[] | select(.class == "hotaru-update")' >/dev/null; then
+        hyprctl dispatch 'hl.dsp.focus({ window = "class:hotaru-update" })' >/dev/null
+        exit 0
+    fi
+    for t in alacritty kitty foot konsole; do
+        command -v $t >/dev/null || continue
+        case $t in
+            alacritty) exec alacritty --class hotaru-update -T "Hotaru Update" -e "$0" apply ;;
+            kitty)     exec kitty --class hotaru-update -T "Hotaru Update" "$0" apply ;;
+            foot)      exec foot -a hotaru-update -T "Hotaru Update" "$0" apply ;;
+            konsole)   exec konsole -e "$0" apply ;;
+        esac
+    done
+}
+
+case ${1:-run} in
+    check)  check "${2:-}" ;;
+    status) status ;;
+    json)   json ;;
+    apply)  apply ;;
+    run)    open_window ;;
+    *)      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

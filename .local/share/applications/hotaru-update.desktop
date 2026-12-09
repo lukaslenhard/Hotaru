@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Hotaru Update
+GenericName=System update
+Comment=Update repos, AUR and Flatpak apps
+Exec=sh -c '$HOME/.local/bin/hotaru-update'
+Icon=system-software-update
+Categories=System;
+Keywords=update;upgrade;pacman;yay;cachy-update;arch-update;
