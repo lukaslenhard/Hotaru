@@ -21,6 +21,7 @@ b(M .. " + B",           exec(browser),                          { desc = "Brows
 b(M .. " + V",           exec(S .. "clipboard.sh"),              { desc = "Clipboard history" })
 b(M .. " + N",           exec("swaync-client -t -sw"),           { desc = "Notification centre" })
 b(M .. " + X",           exec("wlogout -b 5 -T 400 -B 400"),     { desc = "Power menu" })
+b("XF86PowerOff",        exec("pkill -x wlogout || wlogout -b 5 -T 400 -B 400"), { locked = true, desc = "Power button: power menu" })
 b(M .. " + L",           exec("loginctl lock-session"),          { desc = "Lock" })
 b(M .. " + SHIFT + C",   exec("hyprpicker -a"),                  { desc = "Colour picker" })
 b(M .. " + SHIFT + B",   exec("pkill -SIGUSR1 waybar"),          { desc = "Toggle bar" })

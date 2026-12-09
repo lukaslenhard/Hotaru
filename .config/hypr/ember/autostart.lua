@@ -4,6 +4,8 @@ hl.on("hyprland.start", function()
     -- Session plumbing: portals, polkit and apps launched via D-Bus need the env
     hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE HYPRLAND_INSTANCE_SIGNATURE QT_QPA_PLATFORMTHEME")
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
+    -- the power button opens the power menu (bind in binds.lua) instead of logind shutting down
+    hl.exec_cmd("systemd-inhibit --what=handle-power-key --who=Hotaru --why='Power button opens the power menu' --mode=block sleep infinity")
     hl.exec_cmd("/usr/lib/pam_kwallet_init")   -- unlock KWallet with the login password (VS Code, Chrome, … store secrets there)
 
     -- Shell
