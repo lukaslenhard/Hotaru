@@ -16,6 +16,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-daemon")            -- battery warnings, slideshow, night light
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-widgets")           -- clock, calendar, stats on the desktop
     hl.exec_cmd("hypridle")
+    hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-hello --autostart")    -- welcome app (off in its Welcome page)
 
     -- Clipboard history (text + images)
     hl.exec_cmd("wl-paste --type text --watch cliphist store")

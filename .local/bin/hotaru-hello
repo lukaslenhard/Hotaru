@@ -1,0 +1,696 @@
+#!/usr/bin/env python3
+"""Hotaru Hello 蛍: the welcome app of the Hotaru desktop (replaces CachyOS Hello).
+
+    hotaru-hello              open it
+    hotaru-hello --autostart  open it only if "Show at login" is on (autostart.lua)
+    hotaru-hello --page NAME  welcome|steps|apps|system|maintenance|shortcuts|help
+
+Looks and colours come from Hotaru Settings (palette_css), so it follows the
+wallpaper palette. State: ~/.config/hotaru/hello.json.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shlex
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HOME = Path.home()
+BIN = HOME / ".local" / "bin"
+
+# Reuse Hotaru Settings: palette CSS, JSON + shell helpers, palette engine.
+_loader = importlib.machinery.SourceFileLoader("hotaru_settings", str(BIN / "hotaru-settings"))
+_spec = importlib.util.spec_from_loader("hotaru_settings", _loader)
+HS = importlib.util.module_from_spec(_spec)
+_loader.exec_module(HS)
+
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402  (versions set by hotaru-settings)
+
+APP_ID = "dev.hotaru.Hello"
+STATE = HOME / ".config" / "hotaru" / "hello.json"
+SETTINGS_BIN = str(BIN / "hotaru-settings")
+TERM_CLASS = "dev.hotaru.hello-term"
+REPO_URL = "https://github.com/lukaslenhard/dotfiles"
+
+# ── catalogue ─────────────────────────────────────────────────────────────
+# (package, name, description, icon). Only packages from the official / CachyOS
+# repos; the page hides any that the repos don't have.
+APPS = {
+    "Gaming": [
+        ("steam", "Steam", "The big game store and launcher, with Proton for Windows games", "steam"),
+        ("lutris", "Lutris", "One launcher for GOG, Epic, emulators and more", "lutris"),
+        ("heroic-games-launcher", "Heroic", "Epic, GOG and Amazon games", "heroic"),
+        ("protonplus", "ProtonPlus", "Install Proton-GE and other compatibility tools", "com.vysp3r.ProtonPlus"),
+        ("mangohud", "MangoHud", "FPS, frame-time and temperature overlay in games", "mangohud"),
+        ("goverlay", "GOverlay", "Set up MangoHud with a GUI", "goverlay"),
+        ("prismlauncher", "Prism Launcher", "Minecraft with mods and multiple instances", "org.prismlauncher.PrismLauncher"),
+    ],
+    "Internet": [
+        ("firefox", "Firefox", "Private, fast web browser", "firefox"),
+        ("chromium", "Chromium", "Open-source base of Google Chrome", "chromium"),
+        ("discord", "Discord", "Voice, video and text chat", "discord"),
+        ("telegram-desktop", "Telegram", "Messenger", "org.telegram.desktop"),
+        ("thunderbird", "Thunderbird", "Mail and calendar", "thunderbird"),
+        ("qbittorrent", "qBittorrent", "Torrent client", "qbittorrent"),
+    ],
+    "Media and creative": [
+        ("mpv", "mpv", "Minimal video player that plays everything", "mpv"),
+        ("vlc", "VLC", "Classic media player", "vlc"),
+        ("obs-studio", "OBS Studio", "Record and stream", "com.obsproject.Studio"),
+        ("kdenlive", "Kdenlive", "Video editor", "org.kde.kdenlive"),
+        ("gimp", "GIMP", "Image editor", "gimp"),
+        ("krita", "Krita", "Digital painting", "krita"),
+    ],
+    "Work": [
+        ("libreoffice-fresh", "LibreOffice", "Documents, spreadsheets, slides", "libreoffice-startcenter"),
+        ("obsidian", "Obsidian", "Markdown notes", "obsidian"),
+        ("code", "Code - OSS", "Code editor", "com.visualstudio.code.oss"),
+        ("bitwarden", "Bitwarden", "Password manager", "bitwarden"),
+    ],
+    "Tools": [
+        ("btrfs-assistant", "Btrfs Assistant", "Browse and restore system snapshots", "btrfs-assistant"),
+        ("gnome-disk-utility", "Disks", "Format drives, check SMART health", "org.gnome.DiskUtility"),
+        ("filelight", "Filelight", "See what fills your disk", "filelight"),
+        ("flatseal", "Flatseal", "Permissions of Flatpak apps", "com.github.tchx84.Flatseal"),
+    ],
+}
+
+# (unit, title, subtitle, needs package or None, user unit?)
+SERVICES = [
+    ("bluetooth.service", "Bluetooth", "Headphones, controllers and other wireless devices", "bluez", False),
+    ("ufw.service", "Firewall", "Block incoming connections (ufw, default deny)", "ufw", False),
+    ("cups.socket", "Printing", "Printers on USB and the network (CUPS)", "cups", False),
+    ("fstrim.timer", "SSD trim", "Keeps SSDs fast; runs weekly", None, False),
+    ("hotaru-update.timer", "Update checks", "Look for updates in the background (Hotaru Update)", None, True),
+]
+
+STEPS = [
+    ("wallpaper", "Pick a wallpaper", "The whole desktop takes its colours from it",
+     "preferences-desktop-wallpaper-symbolic", [SETTINGS_BIN, "--page", "wallpaper"]),
+    ("colours", "Tune the colours", "Colour style, accent, glass panels",
+     "applications-graphics-symbolic", [SETTINGS_BIN, "--page", "appearance"]),
+    ("bar", "Choose a bar style", "Islands, capsule, strip, glass, top or bottom",
+     "view-continuous-symbolic", [SETTINGS_BIN, "--page", "bar"]),
+    ("windows", "Window look", "Gaps, borders, blur strength, glass edges",
+     "preferences-system-windows-symbolic", [SETTINGS_BIN, "--page", "windows"]),
+    ("displays", "Set up your displays", "Resolution, refresh rate, FreeSync, HDR",
+     "video-display-symbolic", [SETTINGS_BIN, "--page", "displays"]),
+    ("update", "Update the system", "Repos, AUR and Flatpak in one go",
+     "emblem-synchronizing-symbolic", [str(BIN / "hotaru-update")]),
+    ("shortcuts", "Learn the shortcuts", "SUPER + … does almost everything",
+     "input-keyboard-symbolic", None),
+]
+
+LINKS = [
+    ("Hotaru on GitHub", "Source, README and screenshots of this desktop", REPO_URL, "user-home-symbolic"),
+    ("Hyprland wiki", "Everything about the compositor", "https://wiki.hypr.land", "preferences-system-windows-symbolic"),
+    ("Arch wiki", "The best Linux documentation there is", "https://wiki.archlinux.org", "help-browser-symbolic"),
+    ("CachyOS wiki", "Kernels, gaming and the CachyOS repos underneath Hotaru",
+     "https://wiki.cachyos.org", "applications-system-symbolic"),
+    ("ProtonDB", "How well a Windows game runs on Linux", "https://www.protondb.com", "applications-games-symbolic"),
+]
+
+
+def load_state():
+    st = HS.read_json(STATE, {})
+    st.setdefault("autostart", True)
+    st.setdefault("done", [])
+    return st
+
+
+def save_state(st):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(st, indent=2) + "\n")
+
+
+def human_bytes(n):
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
+        n /= 1024
+
+
+def human_time(s):
+    d, s = divmod(int(s), 86400)
+    h, s = divmod(s, 3600)
+    m = s // 60
+    return " ".join(p for p in (f"{d} d" if d else "", f"{h} h" if h else "", f"{m} min") if p)
+
+
+def system_info():
+    """[(title, value, icon)] from fastfetch's JSON."""
+    try:
+        raw = subprocess.run(["fastfetch", "--format", "json", "-s",
+                              "os:kernel:cpu:gpu:memory:disk:uptime:packages"],
+                             capture_output=True, text=True, timeout=15).stdout
+        data = {m["type"]: m.get("result") for m in json.loads(raw)}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        data = {}
+    out = []
+    os_ = data.get("OS") or {}
+    out.append(("System", f"{os_.get('prettyName') or 'Hotaru'} 蛍", "computer-symbolic"))
+    k = data.get("Kernel") or {}
+    out.append(("Kernel", k.get("release", os.uname().release), "system-run-symbolic"))
+    c = data.get("CPU") or {}
+    cores = (c.get("cores") or {}).get("logical")
+    out.append(("Processor", (c.get("cpu") or "?") + (f"  ·  {cores} threads" if cores else ""),
+                "cpu-symbolic"))
+    gpus = [g.get("name") for g in (data.get("GPU") or []) if g.get("name")]
+    if gpus:
+        out.append(("Graphics", "  ·  ".join(gpus), "video-display-symbolic"))
+    m = data.get("Memory") or {}
+    if m.get("total"):
+        out.append(("Memory", f"{human_bytes(m['used'])} of {human_bytes(m['total'])}",
+                    "memory-symbolic"))
+    for d in data.get("Disk") or []:
+        if d.get("mountpoint") == "/":
+            b = d["bytes"]
+            out.append(("Disk", f"{human_bytes(b['free'])} free of {human_bytes(b['total'])}"
+                        f"  ·  {d.get('filesystem', '')}", "drive-harddisk-symbolic"))
+    u = data.get("Uptime") or {}
+    if u.get("uptime"):
+        out.append(("Uptime", human_time(u["uptime"] / 1000 if u["uptime"] > 10**7 else u["uptime"]),
+                    "preferences-system-time-symbolic"))
+    p = data.get("Packages") or {}
+    if p.get("all"):
+        extra = ", ".join(f"{v} {k.replace('System', '')}" for k, v in p.items()
+                          if k not in ("all", "pacman") and isinstance(v, int) and v)
+        out.append(("Packages", f"{p.get('pacman', p['all'])} pacman" + (f"  ·  {extra}" if extra else ""),
+                    "package-x-generic-symbolic"))
+    return out
+
+
+def update_status():
+    try:
+        st = json.loads(subprocess.run([str(BIN / "hotaru-update"), "status"], capture_output=True,
+                                       text=True, timeout=10).stdout or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return st.get("tooltip") or st.get("text")
+
+
+def run_in_terminal(cmd, title, on_exit=None):
+    """Run a shell command in a floating terminal; call on_exit() when it closes."""
+    script = (f"{cmd}\nprintf '\\n\\033[2mPress any key to close\\033[0m'; read -rsn1")
+    proc = subprocess.Popen(["alacritty", "--class", TERM_CLASS, "--title", title,
+                             "-e", "bash", "-c", script])
+    if on_exit:
+        def wait():
+            proc.wait()
+            GLib.idle_add(lambda: on_exit() or False)
+        threading.Thread(target=wait, daemon=True).start()
+
+
+def launch(argv):
+    try:
+        subprocess.Popen(argv, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+EXTRA_CSS = """
+.hello-kanji { font-size: 6em; font-weight: 300; }
+.hello-title { font-size: 2.6em; font-weight: 800; }
+.hello-sub   { font-size: 1.1em; }
+.info-card   { padding: 14px 16px; border-radius: 14px; }
+.info-title  { font-size: 0.82em; font-weight: 700; letter-spacing: 0.06em; }
+.info-value  { font-size: 1.02em; }
+.action-btn  { padding: 14px 10px; border-radius: 14px; }
+.action-btn label { font-weight: 600; }
+.kbd-card    { padding: 12px 14px; border-radius: 14px; }
+.step-done   { opacity: 0.6; }
+.steps-progress trough { min-height: 8px; border-radius: 4px; }
+.steps-progress progress { min-height: 8px; border-radius: 4px; }
+"""
+
+
+class HelloWindow(Adw.ApplicationWindow):
+    PAGES = [
+        ("welcome", "Welcome", "starred-symbolic", "page_welcome"),
+        ("steps", "First steps", "object-select-symbolic", "page_steps"),
+        ("apps", "Apps", "system-software-install-symbolic", "page_apps"),
+        ("system", "System", "preferences-system-symbolic", "page_system"),
+        ("maintenance", "Maintenance", "applications-utilities-symbolic", "page_maintenance"),
+        ("shortcuts", "Shortcuts", "input-keyboard-symbolic", "page_shortcuts"),
+        ("help", "Help & links", "help-browser-symbolic", "page_help"),
+    ]
+
+    def __init__(self, app):
+        super().__init__(application=app, title="Hotaru Hello")
+        self.set_default_size(1100, 760)
+        self.state = load_state()
+        self.toasts = Adw.ToastOverlay()
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        for name, _t, _i, builder in self.PAGES:
+            self.stack.add_named(getattr(self, builder)(), name)
+
+        self.nav = Gtk.ListBox(css_classes=["navigation-sidebar"])
+        for name, title, icon, _ in self.PAGES:
+            row = Gtk.Box(spacing=12, margin_top=8, margin_bottom=8, margin_start=6)
+            row.append(Gtk.Image(icon_name=icon))
+            row.append(Gtk.Label(label=title, xalign=0))
+            lr = Gtk.ListBoxRow(child=row)
+            lr.page = name
+            self.nav.append(lr)
+        self.nav.connect("row-selected", self.on_nav)
+        side = Adw.ToolbarView()
+        side.add_top_bar(Adw.HeaderBar(title_widget=Adw.WindowTitle(title="Hotaru 蛍")))
+        side.set_content(Gtk.ScrolledWindow(child=self.nav, vexpand=True))
+
+        self.content_title = Adw.WindowTitle(title="Welcome")
+        content = Adw.ToolbarView()
+        content.add_top_bar(Adw.HeaderBar(title_widget=self.content_title))
+        self.toasts.set_child(self.stack)
+        content.set_content(self.toasts)
+
+        split = Adw.NavigationSplitView(min_sidebar_width=210, max_sidebar_width=240)
+        split.set_sidebar(Adw.NavigationPage(title="Hotaru", child=side))
+        split.set_content(Adw.NavigationPage(title="Hello", child=content))
+        self.set_content(split)
+        self.show_page(app.start_page or "welcome")
+
+    def show_page(self, name):
+        names = [n for n, *_ in self.PAGES]
+        self.nav.select_row(self.nav.get_row_at_index(names.index(name) if name in names else 0))
+
+    def on_nav(self, _box, row):
+        if row is not None:
+            self.stack.set_visible_child_name(row.page)
+            self.content_title.set_title(dict((n, t) for n, t, *_ in self.PAGES)[row.page])
+
+    def toast(self, text):
+        self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=3))
+
+    def rebuild(self, name):
+        builder = dict((n, b) for n, _t, _i, b in self.PAGES)[name]
+        old = self.stack.get_child_by_name(name)
+        page = getattr(self, builder)()
+        self.stack.remove(old)
+        self.stack.add_named(page, name)
+        if self.nav.get_selected_row() and self.nav.get_selected_row().page == name:
+            self.stack.set_visible_child_name(name)
+
+    # ── welcome ──────────────────────────────────────────────────────────
+    def page_welcome(self):
+        page = Adw.PreferencesPage()
+        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
+                       halign=Gtk.Align.CENTER, margin_top=10, margin_bottom=6)
+        hero.append(Gtk.Label(label="蛍", css_classes=["hello-kanji", "hero-kanji"]))
+        hero.append(Gtk.Label(label="Welcome to Hotaru", css_classes=["hello-title", "hero-title"]))
+        hero.append(Gtk.Label(label="a firefly takes its colour from the night around it",
+                              css_classes=["hello-sub", "dim-label"]))
+        g = Adw.PreferencesGroup()
+        g.add(hero)
+        page.add(g)
+
+        # quick actions
+        ga = Adw.PreferencesGroup(title="Jump in")
+        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                           min_children_per_line=3, max_children_per_line=6,
+                           column_spacing=10, row_spacing=10)
+        actions = [
+            ("preferences-desktop-wallpaper-symbolic", "Wallpaper", [SETTINGS_BIN, "--page", "wallpaper"]),
+            ("applications-graphics-symbolic", "Settings", [SETTINGS_BIN]),
+            ("emblem-synchronizing-symbolic", "Update", [str(BIN / "hotaru-update")]),
+            ("system-search-symbolic", "Launcher", [str(BIN / "hotaru-launcher")]),
+            ("utilities-terminal-symbolic", "Terminal", ["alacritty"]),
+            ("folder-symbolic", "Files", ["nautilus", "--new-window"]),
+        ]
+        for icon, label, argv in actions:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.append(Gtk.Image(icon_name=icon, pixel_size=28))
+            box.append(Gtk.Label(label=label))
+            b = Gtk.Button(child=box, css_classes=["action-btn", "card"])
+            b.connect("clicked", lambda _b, a=argv: launch(a))
+            flow.append(b)
+        ga.add(flow)
+        page.add(ga)
+
+        # system cards (filled in the background: fastfetch takes a moment)
+        self.info_group = Adw.PreferencesGroup(title="This computer")
+        self.info_flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                                     min_children_per_line=2, max_children_per_line=3,
+                                     column_spacing=10, row_spacing=10)
+        self.info_flow.append(Gtk.Spinner(spinning=True, margin_top=20, margin_bottom=20))
+        self.info_group.add(self.info_flow)
+        page.add(self.info_group)
+
+        def work():
+            info = system_info()
+            upd = update_status()
+            GLib.idle_add(fill, info, upd)
+
+        def fill(info, upd):
+            while (c := self.info_flow.get_first_child()) is not None:
+                self.info_flow.remove(c)
+            if upd:
+                info.append(("Updates", upd.splitlines()[0], "emblem-synchronizing-symbolic"))
+            for title, value, icon in info:
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4,
+                               css_classes=["card", "info-card"])
+                head = Gtk.Box(spacing=8)
+                head.append(Gtk.Image(icon_name=icon, css_classes=["accent"]))
+                head.append(Gtk.Label(label=title.upper(), xalign=0,
+                                      css_classes=["info-title", "dim-label"]))
+                card.append(head)
+                card.append(Gtk.Label(label=value, xalign=0, wrap=True, selectable=True,
+                                      css_classes=["info-value"]))
+                self.info_flow.append(card)
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
+        gs = Adw.PreferencesGroup()
+        sw = Adw.SwitchRow(title="Show Hotaru Hello at login")
+        sw.set_active(self.state["autostart"])
+
+        def on_auto(row, _):
+            self.state["autostart"] = row.get_active()
+            save_state(self.state)
+        sw.connect("notify::active", on_auto)
+        gs.add(sw)
+        page.add(gs)
+        return page
+
+    # ── first steps ──────────────────────────────────────────────────────
+    def page_steps(self):
+        page = Adw.PreferencesPage()
+        done = set(self.state["done"])
+        g = Adw.PreferencesGroup(
+            title="Make it yours",
+            description=f"{len(done & {s[0] for s in STEPS})} of {len(STEPS)} done. "
+                        "Each step opens the right place; it's ticked off once you've been there.")
+        bar = Gtk.ProgressBar(fraction=len(done & {s[0] for s in STEPS}) / len(STEPS),
+                              css_classes=["steps-progress"], margin_bottom=4)
+        gp = Adw.PreferencesGroup()
+        gp.add(bar)
+        page.add(gp)
+        for key, title, sub, icon, argv in STEPS:
+            row = Adw.ActionRow(title=title, subtitle=sub, activatable=True)
+            row.add_prefix(Gtk.Image(icon_name=icon))
+            if key in done:
+                row.add_suffix(Gtk.Image(icon_name="object-select-symbolic", css_classes=["success"]))
+                row.add_css_class("step-done")
+            else:
+                row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+
+            def go(_r, key=key, argv=argv):
+                if argv:
+                    launch(argv)
+                else:
+                    self.show_page("shortcuts")
+                if key not in self.state["done"]:
+                    self.state["done"].append(key)
+                    save_state(self.state)
+                    GLib.timeout_add(400, lambda: self.rebuild("steps") or False)
+            row.connect("activated", go)
+            g.add(row)
+        page.add(g)
+        b = Gtk.Button(label="Start over", halign=Gtk.Align.CENTER, css_classes=["pill"])
+
+        def reset(*_):
+            self.state["done"] = []
+            save_state(self.state)
+            self.rebuild("steps")
+        b.connect("clicked", reset)
+        gb = Adw.PreferencesGroup()
+        gb.add(b)
+        page.add(gb)
+        return page
+
+    # ── apps ─────────────────────────────────────────────────────────────
+    def page_apps(self):
+        page = Adw.PreferencesPage()
+        installed = set(HS.sh("pacman", "-Qq", timeout=15).split())
+        wanted = [p for cat in APPS.values() for p, *_ in cat]
+        available = {l.split(":", 1)[1].strip() for l in subprocess.run(
+            ["pacman", "-Si", *wanted], capture_output=True, text=True).stdout.splitlines()
+            if l.startswith("Name")}
+        intro = Adw.PreferencesGroup(
+            description="Hand-picked apps from the Arch and CachyOS repositories. Installing "
+                        "opens a terminal that asks for your password.")
+        page.add(intro)
+        theme = Gtk.IconTheme(theme_name="Papirus-Dark")
+
+        def app_icon(*names):
+            for n in names:
+                if theme.has_icon(n):
+                    paintable = theme.lookup_icon(n, None, 32, self.get_scale_factor(),
+                                                  Gtk.TextDirection.NONE, 0)
+                    return Gtk.Image(paintable=paintable, pixel_size=32)
+            return Gtk.Image(icon_name="application-x-executable", pixel_size=32)
+        for cat, items in APPS.items():
+            g = Adw.PreferencesGroup(title=cat)
+            for pkg, name, desc, icon in items:
+                if pkg not in available and pkg not in installed:
+                    continue
+                row = Adw.ActionRow(title=name, subtitle=desc)
+                row.add_prefix(app_icon(icon, pkg, pkg.split("-")[0]))
+                if pkg in installed:
+                    row.add_suffix(Gtk.Label(label="Installed", css_classes=["dim-label"],
+                                             valign=Gtk.Align.CENTER))
+                    b = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
+                                   tooltip_text=f"Remove {name}", css_classes=["flat"])
+                    b.connect("clicked", lambda _b, p=pkg, n=name: run_in_terminal(
+                        f"sudo pacman -Rns {shlex.quote(p)}", f"Remove {n}",
+                        lambda: self.rebuild("apps")))
+                else:
+                    b = Gtk.Button(label="Install", valign=Gtk.Align.CENTER,
+                                   css_classes=["suggested-action"])
+                    b.connect("clicked", lambda _b, p=pkg, n=name: run_in_terminal(
+                        f"sudo pacman -S --needed {shlex.quote(p)}", f"Install {n}",
+                        lambda: self.rebuild("apps")))
+                row.add_suffix(b)
+                g.add(row)
+            page.add(g)
+        return page
+
+    # ── system ───────────────────────────────────────────────────────────
+    def page_system(self):
+        page = Adw.PreferencesPage()
+        installed = set(HS.sh("pacman", "-Qq", timeout=15).split())
+        g = Adw.PreferencesGroup(title="Services",
+                                 description="Switching asks for your password where needed.")
+        for unit, title, sub, need, user in SERVICES:
+            if need and need not in installed:
+                row = Adw.ActionRow(title=title, subtitle=f"{sub}  ·  needs the {need} package")
+                b = Gtk.Button(label="Install", valign=Gtk.Align.CENTER, css_classes=["pill"])
+                b.connect("clicked", lambda _b, p=need, t=title: run_in_terminal(
+                    f"sudo pacman -S --needed {shlex.quote(p)}", f"Install {t}",
+                    lambda: self.rebuild("system")))
+                row.add_suffix(b)
+                g.add(row)
+                continue
+            base = ["systemctl"] + (["--user"] if user else [])
+            enabled = HS.sh(*base, "is-enabled", unit) in ("enabled", "static")
+            row = Adw.SwitchRow(title=title, subtitle=sub)
+            row.set_active(enabled)
+            row.connect("notify::active", lambda r, _, u=unit, us=user: self.toggle_unit(r, u, us))
+            g.add(row)
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Under the hood")
+        tools = [
+            ("Kernels", "Switch between CachyOS kernels (BORE, LTS, RT, …)",
+             "cachyos-kernel-manager", ["cachyos-kernel-manager"], "system-run-symbolic"),
+            ("Snapshots", "Every package change makes a snapshot; roll back from here or the boot menu",
+             "btrfs-assistant", ["btrfs-assistant-launcher"], "document-open-recent-symbolic"),
+            ("Hotaru Settings", "Look, bar, displays, input, power, updates",
+             None, [SETTINGS_BIN], "applications-graphics-symbolic"),
+            ("Task manager", "btop: processes, CPU, GPU and temperatures",
+             None, [str(BIN / "hotaru-btop")], "utilities-system-monitor-symbolic"),
+        ]
+        for title, sub, need, argv, icon in tools:
+            if need and need not in installed:
+                continue
+            if argv[0] == "btrfs-assistant-launcher" and not HS.sh("which", argv[0]):
+                argv = ["btrfs-assistant"]
+            row = Adw.ActionRow(title=title, subtitle=sub, activatable=True)
+            row.add_prefix(Gtk.Image(icon_name=icon))
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            row.connect("activated", lambda _r, a=argv: launch(a))
+            g.add(row)
+        page.add(g)
+        return page
+
+    def toggle_unit(self, row, unit, user):
+        on = row.get_active()
+        if unit == "ufw.service":   # the firewall also needs its rules switched on
+            cmd = ["pkexec", "sh", "-c", "ufw enable && systemctl enable --now ufw" if on
+                   else "ufw disable && systemctl disable --now ufw"]
+        else:
+            cmd = ["systemctl"] + (["--user"] if user else []) + \
+                  ["enable" if on else "disable", "--now", unit]
+
+        def work():
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            GLib.idle_add(done, r)
+
+        def done(r):
+            if r.returncode != 0:
+                self.toast((r.stderr.strip().splitlines() or ["Not changed"])[-1][:120])
+                self.rebuild("system")
+            else:
+                self.toast(f"{row.get_title()} {'on' if on else 'off'}")
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
+    # ── maintenance ──────────────────────────────────────────────────────
+    def page_maintenance(self):
+        page = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(title="Keep it healthy",
+                                 description="Each task runs in a terminal so you can see "
+                                             "what happens.")
+        tasks = [
+            ("Update everything", "Repos, AUR and Flatpak, with Arch news first",
+             f"{BIN / 'hotaru-update'} apply", "emblem-synchronizing-symbolic"),
+            ("Clean the package cache", "Keep the last 2 versions of each package, "
+             "drop uninstalled ones", "sudo paccache -rk2 && sudo paccache -ruk0",
+             "user-trash-symbolic"),
+            ("Remove orphans", "Packages nothing needs anymore",
+             "o=$(pacman -Qdtq); if [ -n \"$o\" ]; then sudo pacman -Rns $o; "
+             "else echo 'No orphans. All clean.'; fi", "edit-clear-all-symbolic"),
+            ("Rank mirrors", "Pick the fastest download servers",
+             "sudo cachyos-rate-mirrors", "network-server-symbolic"),
+            ("Pending config merges", "Config files a package update wanted to change (.pacnew)",
+             "pacdiff -o || true; echo; echo 'Merge with: sudo DIFFPROG=meld pacdiff'",
+             "document-edit-symbolic"),
+        ]
+        for title, sub, cmd, icon in tasks:
+            if "cachyos-rate-mirrors" in cmd and not HS.sh("which", "cachyos-rate-mirrors"):
+                continue
+            row = Adw.ActionRow(title=title, subtitle=sub, activatable=True)
+            row.add_prefix(Gtk.Image(icon_name=icon))
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            row.connect("activated", lambda _r, c=cmd, t=title: run_in_terminal(c, t))
+            g.add(row)
+        page.add(g)
+
+        # failed services, checked live
+        gf = Adw.PreferencesGroup(title="Health check")
+        failed = [l.split()[0] for l in HS.sh("systemctl", "--failed", "--no-legend", "--plain")
+                  .splitlines() if l.strip()]
+        ufailed = [l.split()[0] for l in HS.sh("systemctl", "--user", "--failed", "--no-legend",
+                                               "--plain").splitlines() if l.strip()]
+        if not failed and not ufailed:
+            r = Adw.ActionRow(title="All services are running", subtitle="Nothing failed since boot")
+            r.add_prefix(Gtk.Image(icon_name="object-select-symbolic", css_classes=["success"]))
+            gf.add(r)
+        for unit in failed + [u + " (user)" for u in ufailed]:
+            r = Adw.ActionRow(title=unit, subtitle="Failed  ·  click for its log", activatable=True)
+            r.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic", css_classes=["error"]))
+            u = unit.replace(" (user)", "")
+            flag = "--user " if unit.endswith("(user)") else ""
+            r.connect("activated", lambda _r, u=u, f=flag: run_in_terminal(
+                f"systemctl {f}status {shlex.quote(u)} --no-pager; echo; "
+                f"journalctl {f}-u {shlex.quote(u)} -b --no-pager -n 40", u))
+            gf.add(r)
+        snaps = HS.sh("sh", "-c", "ls /.snapshots 2>/dev/null | wc -l")
+        if snaps and snaps != "0":
+            r = Adw.ActionRow(title=f"{snaps} system snapshots",
+                              subtitle="Taken before and after every package change")
+            r.add_prefix(Gtk.Image(icon_name="document-open-recent-symbolic"))
+            gf.add(r)
+        page.add(gf)
+        return page
+
+    # ── shortcuts ────────────────────────────────────────────────────────
+    def page_shortcuts(self):
+        page = Adw.PreferencesPage()
+        try:
+            binds = json.loads(HS.sh("hyprctl", "binds", "-j") or "[]")
+        except ValueError:
+            binds = []
+        mods = [(64, "SUPER"), (4, "CTRL"), (8, "ALT"), (1, "SHIFT")]
+        g = Adw.PreferencesGroup(title="Keyboard shortcuts",
+                                 description="SUPER is the Windows key. The full list also "
+                                             "pops up with SUPER + H.")
+        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                           min_children_per_line=2, max_children_per_line=3,
+                           column_spacing=10, row_spacing=10)
+        for b in binds:
+            desc = b.get("description")
+            if not desc:
+                continue
+            keys = [n for bit, n in mods if b.get("modmask", 0) & bit] + [b.get("key", "")]
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                           css_classes=["card", "kbd-card"])
+            card.append(Gtk.Label(label=desc, xalign=0, wrap=True))
+            chips = Gtk.Box(spacing=4)
+            for i, k in enumerate(keys):
+                if i:
+                    chips.append(Gtk.Label(label="+", css_classes=["dim-label"]))
+                chips.append(Gtk.Label(label=k, css_classes=["kbd"]))
+            card.append(chips)
+            flow.append(card)
+        g.add(flow)
+        page.add(g)
+        return page
+
+    # ── help ─────────────────────────────────────────────────────────────
+    def page_help(self):
+        page = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(title="Read more")
+        for title, sub, url, icon in LINKS:
+            row = Adw.ActionRow(title=title, subtitle=sub, activatable=True)
+            row.add_prefix(Gtk.Image(icon_name=icon))
+            row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
+            row.connect("activated", lambda _r, u=url: Gtk.UriLauncher(uri=u).launch(self, None, None))
+            g.add(row)
+        page.add(g)
+        g = Adw.PreferencesGroup(title="Where things live")
+        for title, value in [("Hotaru settings", "~/.config/hotaru"),
+                             ("Hyprland config", "~/.config/hypr  (hyprland.lua + ember/)"),
+                             ("Your overrides", "~/.config/hotaru/desktop.json → ember/user.lua"),
+                             ("Dotfiles", "bare repo in ~/.dotfiles")]:
+            r = Adw.ActionRow(title=title, subtitle=value)
+            r.add_css_class("property")
+            g.add(r)
+        page.add(g)
+        return page
+
+
+class HelloApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.css = Gtk.CssProvider()
+        self.extra = Gtk.CssProvider()
+        self.start_page = None
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        display = Gdk.Display.get_default()
+        Gtk.StyleContext.add_provider_for_display(display, self.css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Gtk.StyleContext.add_provider_for_display(display, self.extra,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        settings = dict(HS.ENGINE.DEFAULTS)
+        settings.update(HS.read_json(HS.SETTINGS, {}))
+        p = HS.read_json(HS.PALETTE, None) or HS.ENGINE.build_palette(settings)
+        self.css.load_from_string(HS.palette_css(p))
+        self.extra.load_from_string(EXTRA_CSS + f".hello-kanji {{ color: #{p['gold']}; }}"
+                                    f".hello-title {{ color: #{p['ember']}; }}")
+
+    def do_activate(self):
+        win = self.get_active_window() or HelloWindow(self)
+        win.present()
+
+
+if __name__ == "__main__":
+    argv = list(sys.argv)
+    if "--autostart" in argv:
+        if not load_state()["autostart"]:
+            sys.exit(0)
+        time.sleep(2)            # let the bar and wallpaper settle first
+        argv.remove("--autostart")
+    app = HelloApp()
+    if "--page" in argv:
+        i = argv.index("--page")
+        app.start_page = argv[i + 1] if i + 1 < len(argv) else None
+        del argv[i:i + 2]
+    sys.exit(app.run(argv))

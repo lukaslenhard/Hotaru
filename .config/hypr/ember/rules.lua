@@ -75,6 +75,15 @@ hl.window_rule({
     immediate = true,
 })
 
+-- Hotaru Hello's task terminals (installs, maintenance) float in the middle
+hl.window_rule({
+    name   = "float-hello-term",
+    match  = { class = "^dev\\.hotaru\\.hello-term$" },
+    float  = true,
+    size   = "1000 640",
+    center = true,
+})
+
 -- ── Layer rules: glass on the shell surfaces ─────────────────────────────
 -- ignore_alpha keeps the blur clipped to the visible (non-transparent) parts,
 -- waybar is here for the glass bar themes (Hotaru Settings > Bar); with a solid

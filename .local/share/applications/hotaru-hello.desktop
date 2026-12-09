@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Hotaru Hello
+GenericName=Welcome
+Comment=Get started with Hotaru: first steps, apps, system and maintenance
+Exec=/home/lukas/.local/bin/hotaru-hello
+Icon=hotaru
+Terminal=false
+Categories=System;Settings;GTK;
+Keywords=hotaru;welcome;hello;apps;install;maintenance;cachyos;
+StartupWMClass=dev.hotaru.Hello
