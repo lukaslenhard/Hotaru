@@ -4,6 +4,7 @@ hl.on("hyprland.start", function()
     -- Session plumbing: portals, polkit and apps launched via D-Bus need the env
     hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE HYPRLAND_INSTANCE_SIGNATURE QT_QPA_PLATFORMTHEME")
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
+    hl.exec_cmd("/usr/lib/pam_kwallet_init")   -- unlock KWallet with the login password (VS Code, Chrome, … store secrets there)
 
     -- Shell
     hl.exec_cmd("awww-daemon")
