@@ -17,7 +17,6 @@ local floaters = {
     "org.pulseaudio.pavucontrol", "pavucontrol", "blueman-manager", "nm-connection-editor",
     "org.kde.kcalc", "org.kde.ark", "xdg-desktop-portal-gtk", "org.kde.polkit-kde-authentication-agent-1",
     "hyprland-share-picker", "hyprpolkitagent", "kcmshell6", "org.kde.kdeconnect.app",
-    "dev.hotaru.Settings",
 }
 for _, cls in ipairs(floaters) do
     hl.window_rule({
