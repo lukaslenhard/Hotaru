@@ -99,6 +99,7 @@ wallpaper and the whole desktop recolours itself.
 | `.config/rofi/` | Launcher, window switcher, clipboard and wallpaper picker |
 | `.config/swaync/`, `.config/wlogout/` | Notifications and power menu |
 | `.config/alacritty/`, `.config/fish/`, `.config/starship.toml` | Terminal, shell, prompt |
+| `.config/opencode/cli.json`, `.config/opencode/themes/` | opencode: default theme with a transparent background (no secrets: `opencode.json` stays untracked) |
 | `.config/hotaru/` | Hotaru settings, templates (lock screen, logo) and the `os-release` hook |
 | `.config/environment.d/` | Session environment (GTK glass fix) |
 | `.local/bin/hotaru-theme` | Palette engine: wallpaper → colours → every app |
