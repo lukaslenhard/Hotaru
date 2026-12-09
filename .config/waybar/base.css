@@ -87,16 +87,18 @@ window#waybar.empty #window { background: transparent; border-color: transparent
 
 /* right */
 #sensors, #system { padding: 0 6px; }
-#temperature, #pulseaudio, #bluetooth, #network { padding: 0 8px; }
+#temperature, #pulseaudio, #backlight, #bluetooth, #network, #battery { padding: 0 8px; }
 
-#temperature          { color: @sand; }
+/* one colour for everything; only states stand out */
+#temperature, #pulseaudio, #backlight, #bluetooth, #network, #battery { color: @text; }
 #temperature.critical { color: @red; }
-#pulseaudio           { color: @text; }
 #pulseaudio.muted     { color: @subtext; }
-#bluetooth            { color: @ember; }
 #bluetooth.off, #bluetooth.disabled { color: @subtext; }
-#network              { color: @sage; }
 #network.disconnected { color: @red; }
+#battery.charging, #battery.plugged { color: @sage; }
+#battery.warning:not(.charging)  { color: @ember; }
+#battery.critical:not(.charging) { color: @red; animation: battery-blink 1s ease-in-out infinite alternate; }
+@keyframes battery-blink { to { color: @text; } }
 
 #tray { padding: 0 12px; }
 #tray > .needs-attention { -gtk-icon-effect: highlight; }

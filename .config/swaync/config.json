@@ -23,10 +23,24 @@
   "transition-time": 200,
   "hide-on-clear": true,
   "hide-on-action": true,
-  "widgets": ["title", "dnd", "mpris", "notifications"],
+  "widgets": [
+    "title",
+    "dnd",
+    "mpris",
+    "notifications"
+  ],
   "widget-config": {
-    "title": { "text": "Notifications", "clear-all-button": true, "button-text": "clear" },
-    "dnd":   { "text": "Do not disturb" },
-    "mpris": { "image-size": 64, "image-radius": 12 }
+    "title": {
+      "text": "Notifications",
+      "clear-all-button": true,
+      "button-text": "clear"
+    },
+    "dnd": {
+      "text": "Do not disturb"
+    },
+    "mpris": {
+      "image-size": 64,
+      "image-radius": 12
+    }
   }
 }

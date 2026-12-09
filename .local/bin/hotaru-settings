@@ -180,7 +180,16 @@ WAYBAR = HOME / ".config" / "waybar"
 SWAYNC = HOME / ".config" / "swaync" / "config.json"
 ISLANDS = ("#custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, "
            "#tray, #custom-notifications, #custom-power")
-FLAT = f"{ISLANDS} {{ background: transparent; border-color: transparent; }}\n"
+FLAT = (f"{ISLANDS} {{ background: transparent; border-color: transparent; }}\n"
+        # no visible islands -> every item gets the same gap: 10px padding on each side
+        # plus the bar's 8px spacing, also between the items inside the groups
+        f"{ISLANDS} {{ padding: 0 10px; }}\n"
+        "#sensors, #system { padding: 0; }\n"
+        "#temperature, #pulseaudio, #backlight, #bluetooth, #network, #battery "
+        "{ padding: 0 10px; margin-right: 8px; }\n"
+        "#temperature.gpu, #network { margin-right: 0; }\n"
+        "#workspaces { padding: 0 4px; }\n"
+        "#tray.empty { padding: 0; margin: 0 -4px; }\n")   # empty tray: cancel its 8px gap
 GLASS_EDGE = "border: 1px solid alpha(@text, 0.09); box-shadow: inset 0 1px alpha(@text, 0.06);"
 # name: (label, floating?, css). {edge} is the side of the bar facing the screen.
 BAR_THEMES = {
@@ -623,7 +632,21 @@ class HotaruWindow(Adw.ApplicationWindow):
 
     # ── wallpaper ────────────────────────────────────────────────────────
     def wall_dir(self):
-        return Path(self.settings.get("wallpaper_dir") or HOME / "Pictures" / "Wallpapers")
+        # a folder picked here wins if it exists on this machine; otherwise the same
+        # lookup as wallpaper.sh: ~/Pictures/Wallpapers, then the localised XDG
+        # pictures folder (~/Bilder/Wallpaper on a German install)
+        chosen = self.settings.get("wallpaper_dir")
+        if chosen and Path(chosen).is_dir():
+            return Path(chosen)
+        try:
+            pics = Path(subprocess.run(["xdg-user-dir", "PICTURES"], capture_output=True,
+                                       text=True, timeout=3).stdout.strip() or HOME / "Pictures")
+        except (OSError, subprocess.SubprocessError):
+            pics = HOME / "Pictures"
+        for d in (HOME / "Pictures" / "Wallpapers", pics / "Wallpaper", pics / "Wallpapers"):
+            if d.is_dir():
+                return d
+        return HOME / "Pictures" / "Wallpapers"
 
     def page_wallpaper(self):
         page = Adw.PreferencesPage()

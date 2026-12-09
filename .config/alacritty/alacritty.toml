@@ -7,7 +7,7 @@ padding = { x = 12, y = 10 }
 dynamic_padding = false
 decorations = "full"
 title = "Alacritty@CachyOS"
-opacity = 0.75   # dark tint keeps text readable over light windows
+opacity = 0.3   # dark tint keeps text readable over light windows
 blur = true
 decorations_theme_variant = "Dark"
 

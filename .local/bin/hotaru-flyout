@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""hotaru-flyout: the bar flyouts of Hotaru 蛍 (network, bluetooth, sound).
+"""hotaru-flyout: the bar flyouts of Hotaru 蛍 (network, bluetooth, sound, brightness, battery).
 
 GTK4 + gtk4-layer-shell panels that drop down under the bar, styled like the app
 launcher and coloured by the current Hotaru palette.
 
     hotaru-flyout --daemon        stay resident (autostarted), so flyouts open instantly
-    hotaru-flyout <page>          open/close a flyout: network | bluetooth | sound
+    hotaru-flyout <page>          open/close a flyout: network | bluetooth | sound | brightness | battery
     hotaru-flyout-open <page>     fast path used by the bar (asks the running daemon)
 
 Close with Esc or by clicking anywhere outside the panel.
@@ -42,7 +42,7 @@ HOME = Path.home()
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
 PALETTE = CACHE / "hotaru" / "palette.json"
 APP_ID = "dev.hotaru.Flyout"
-PAGES = ("network", "bluetooth", "sound")
+PAGES = ("network", "bluetooth", "sound", "brightness", "battery")
 WIDTH = 420
 
 KOHAKU = {"base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "overlay": "26242c",
@@ -216,6 +216,13 @@ def css(p):
     entry {{ background: #{p['surface']}; color: #{p['text']}; border-radius: 10px;
              border: 1px solid {a(p['ember'], 0.25)}; padding: 4px 10px; }}
     scrolledwindow, viewport {{ background: transparent; }}
+    button.pill.on {{ background: #{p['ember']}; color: #{p['base']}; border-color: #{p['ember']}; }}
+    levelbar.battery trough {{ background: #{p['surface']}; border-radius: 4px; min-height: 8px;
+                               border: none; padding: 0; }}
+    levelbar.battery block {{ border-radius: 4px; min-height: 8px; border: none; }}
+    levelbar.battery block.filled {{ background: #{p['sage']}; }}
+    levelbar.battery.low block.filled {{ background: #{p['red']}; }}
+    levelbar.battery block.empty {{ background: transparent; }}
     """
 
 
@@ -738,7 +745,273 @@ class NetworkPage(Page):
                                               "id", name, timeout=40), "VPN failed")
 
 
-PAGE_CLASSES = {"network": NetworkPage, "bluetooth": BluetoothPage, "sound": SoundPage}
+SETTINGS_APP = str(HOME / ".local/bin/hotaru-settings")
+
+
+class BrightnessPage(Page):
+    """Screen + keyboard backlight and night light (laptops)."""
+    title, icon = "Brightness", "󰃠"
+    footer = ("Display settings", (SETTINGS_APP, "--page", "displays"))
+    NIGHT_DEFAULT = 4000
+
+    def __init__(self, fly):
+        self.last_user = 0.0
+        self.night_temp = self.NIGHT_DEFAULT
+        self.night_timer = None
+        super().__init__(fly)
+        self.timer = GLib.timeout_add(1000, self.refresh)
+
+    @staticmethod
+    def screen_pct():
+        m = run("brightnessctl", "-m", "-c", "backlight").strip().split(",")
+        try:
+            return round(int(m[2]) * 100 / int(m[4]))
+        except (IndexError, ValueError, ZeroDivisionError):
+            return None
+
+    @staticmethod
+    def kbd():
+        for d in sorted(Path("/sys/class/leds").glob("*kbd_backlight")):
+            try:
+                return d.name, int((d / "brightness").read_text()), int((d / "max_brightness").read_text())
+            except (OSError, ValueError):
+                pass
+        return None
+
+    @staticmethod
+    def night_on():
+        return ok("pgrep", "-x", "hyprsunset", timeout=3)
+
+    def build(self):
+        pct = self.screen_pct()
+        if pct is not None:
+            self.body.append(section("SCREEN"))
+            sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
+            sc.set_hexpand(True)
+            sc.set_draw_value(False)
+            sc.set_value(pct)
+            self.pct = label(f"{pct}%", "pct", xalign=1.0, ellipsize=False)
+            sc.connect("value-changed", self.on_screen)
+            self.screen = sc
+            self.body.append(vbox(label("Display backlight", "dim"),
+                                  hbox(glyph("󰃠"), sc, self.pct, spacing=8), spacing=4, cls="card"))
+        else:
+            self.screen = None
+            self.body.append(row("󰃠", "No adjustable backlight", "external monitors use their own buttons"))
+
+        k = self.kbd()
+        if k:
+            dev, cur, mx = k
+            self.body.append(section("KEYBOARD"))
+            steps = hbox(spacing=6)
+            for lvl in range(mx + 1):
+                b = pill("off" if lvl == 0 else "●" * lvl,
+                         lambda d=dev, l=lvl: self.set_kbd(d, l))
+                b.set_hexpand(True)
+                if lvl == cur:
+                    b.add_css_class("on")
+                steps.append(b)
+            self.body.append(vbox(label("Keyboard light", "dim"),
+                                  hbox(glyph("󰌌"), steps, spacing=8), spacing=4, cls="card"))
+
+        if shutil_which("hyprsunset"):
+            on = self.night_on()
+            self.body.append(section("NIGHT LIGHT"))
+            ns = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 2500, 5500, 100)
+            ns.set_hexpand(True)
+            ns.set_draw_value(False)
+            ns.set_inverted(True)          # left = cooler, right = warmer
+            ns.set_value(self.night_temp)
+            ns.set_sensitive(on)
+            ns.connect("value-changed", self.on_night_temp)
+            self.night_scale = ns
+            self.body.append(vbox(
+                hbox(glyph("󰖔", *(["active"] if on else [])),
+                     texts("Warm colours", f"{self.night_temp} K" if on else "off", on),
+                     switch(on, self.set_night)),
+                hbox(glyph("󰖨", "dim"), ns, glyph("󰖔", "dim"), spacing=8),
+                spacing=4, cls="card"))
+
+    # actions
+    def on_screen(self, s):
+        v = int(s.get_value())
+        self.pct.set_label(f"{v}%")
+        self.last_user = time.monotonic()
+        spawn("brightnessctl", "-q", "-c", "backlight", "set", f"{v}%")
+
+    def set_kbd(self, dev, level):
+        background(lambda: ok("brightnessctl", "-q", "-d", dev, "set", str(level)),
+                   lambda _: self.rebuild())
+
+    def set_night(self, on):
+        def work():
+            ok("pkill", "-x", "hyprsunset", timeout=3)
+            if on:
+                time.sleep(0.2)
+                spawn("hyprsunset", "-t", str(self.night_temp))
+                time.sleep(0.3)
+        background(work, lambda _: self.rebuild())
+
+    def on_night_temp(self, s):
+        self.night_temp = int(s.get_value() // 100 * 100)
+        if self.night_timer:
+            GLib.source_remove(self.night_timer)
+
+        def apply():
+            self.night_timer = None
+            self.set_night(True)
+            return False
+        self.night_timer = GLib.timeout_add(400, apply)
+
+    def refresh(self):
+        if self.fly.page is not self:
+            return False
+        if self.screen is not None and time.monotonic() - self.last_user > 1.0:
+            pct = self.screen_pct()
+            if pct is not None and int(self.screen.get_value()) != pct:
+                self.screen.handler_block_by_func(self.on_screen)
+                self.screen.set_value(pct)
+                self.screen.handler_unblock_by_func(self.on_screen)
+                self.pct.set_label(f"{pct}%")
+        return True
+
+    def close(self):
+        GLib.source_remove(self.timer)
+
+
+class BatteryPage(Page):
+    """Charge, time left, power mode and charge limit (laptops)."""
+    title, icon = "Battery", "󰁹"
+    footer = ("Power settings", (SETTINGS_APP, "--page", "power"))
+    PROFILES = (("power-saver", "󰌪", "Saver"), ("balanced", "󰗑", "Balanced"),
+                ("performance", "󰓅", "Performance"))
+
+    def __init__(self, fly):
+        self.header_pct = label("", "title", ellipsize=False)
+        super().__init__(fly)
+        self.header_suffix = self.header_pct
+        self.timer = GLib.timeout_add_seconds(5, self.refresh)
+
+    @staticmethod
+    def upower():
+        dev = next((d for d in run("upower", "-e").split() if "BAT" in d), None)
+        if not dev:
+            return None, {}
+        info = {}
+        for line in run("upower", "-i", dev).splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                info[k.strip()] = v.strip()
+        return dev, info
+
+    @staticmethod
+    def num(s):
+        try:
+            return float(re.sub(r"[^0-9,.\-]", "", s).replace(",", "."))
+        except ValueError:
+            return None
+
+    @staticmethod
+    def bat_icon(pct, charging):
+        if charging:
+            return "󰂄"
+        icons = "󰂎󰁺󰁻󰁼󰁽󰁾󰁿󰂀󰂁󰂂󰁹"
+        return icons[min(10, max(0, round(pct / 10)))]
+
+    def build(self):
+        dev, i = self.upower()
+        self.dev = dev
+        if not dev:
+            self.header_pct.set_label("")
+            self.body.append(row("󰚥", "No battery", "this machine runs on mains power"))
+            return
+        pct = round(self.num(i.get("percentage", "0")) or 0)
+        state = i.get("state", "unknown")
+        charging = state in ("charging", "fully-charged", "pending-charge")
+        self.header_pct.set_label(f"{pct}%")
+
+        # charge card
+        when = i.get("time to empty") or i.get("time to full")
+        rate = self.num(i.get("energy-rate", ""))
+        sub = {"charging": "Charging", "discharging": "On battery", "fully-charged": "Full",
+               "pending-charge": "Plugged in, not charging"}.get(state, state.capitalize())
+        if when:
+            when = when.replace(",", ".")
+            sub += f" · {when} {'until full' if state == 'charging' else 'left'}"
+        bar = Gtk.LevelBar(min_value=0, max_value=100, value=pct, hexpand=True)
+        bar.add_css_class("battery")
+        if pct <= 15 and not charging:
+            bar.add_css_class("low")
+        self.body.append(vbox(
+            hbox(glyph(self.bat_icon(pct, charging), *(["active"] if charging else [])),
+                 texts(f"{pct}%", sub, charging),
+                 label(f"{rate:.1f} W" if rate else "", "dim", ellipsize=False)),
+            bar, spacing=8, cls="card"))
+
+        # power mode
+        cur = run("powerprofilesctl", "get").strip()
+        if cur:
+            self.body.append(section("POWER MODE"))
+            modes = hbox(spacing=6)
+            for name, ic, text in self.PROFILES:
+                b = pill(f"{ic}  {text}", lambda n=name: self.set_profile(n))
+                b.set_hexpand(True)
+                if name == cur:
+                    b.add_css_class("on")
+                modes.append(b)
+            self.body.append(modes)
+
+        # health + charge limit
+        self.body.append(section("BATTERY HEALTH"))
+        full, design = self.num(i.get("energy-full", "")), self.num(i.get("energy-full-design", ""))
+        if full and design:
+            self.body.append(row("󰄬", f"{round(full * 100 / design)}% of original capacity",
+                                 f"{full:.1f} of {design:.1f} Wh"))
+        if i.get("charge-threshold-supported") == "yes":
+            enabled = self.threshold_enabled()
+            end = i.get("charge-end-threshold", "80%")
+            self.body.append(hbox(glyph("󰂃", *(["active"] if enabled else [])),
+                                  texts(f"Stop charging at {end}",
+                                        "protects the battery when mostly plugged in", enabled),
+                                  switch(enabled, self.set_threshold), cls="card"))
+
+    def threshold_enabled(self):
+        out = run("gdbus", "call", "--system", "--dest", "org.freedesktop.UPower",
+                  "--object-path", self.dev, "--method", "org.freedesktop.DBus.Properties.Get",
+                  "org.freedesktop.UPower.Device", "ChargeThresholdEnabled", timeout=3)
+        return "true" in out
+
+    # actions
+    def set_profile(self, name):
+        background(lambda: ok("powerprofilesctl", "set", name), lambda _: self.rebuild())
+
+    def set_threshold(self, on):
+        def done(success):
+            if not success:
+                notify("Could not change the charge limit", urgent=True)
+            self.rebuild()
+        background(lambda: ok("gdbus", "call", "--system", "--dest", "org.freedesktop.UPower",
+                              "--object-path", self.dev, "--method",
+                              "org.freedesktop.UPower.Device.EnableChargeThreshold",
+                              "true" if on else "false", timeout=30), done)
+
+    def refresh(self):
+        if self.fly.page is not self:
+            return False
+        self.rebuild()
+        return True
+
+    def close(self):
+        GLib.source_remove(self.timer)
+
+
+def shutil_which(cmd):
+    import shutil
+    return shutil.which(cmd) is not None
+
+
+PAGE_CLASSES = {"network": NetworkPage, "bluetooth": BluetoothPage, "sound": SoundPage,
+                "brightness": BrightnessPage, "battery": BatteryPage}
 
 
 # ── the flyout window + click-outside catchers ───────────────────────────

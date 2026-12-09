@@ -45,6 +45,10 @@ better_blur_dxEnabled=true
 blurEnabled=false
 fallapartEnabled=true
 
+[Tiling][06dd21d2-4281-402a-bd5c-c4b09cdd6343][12f5f39e-9bcf-4b0f-a3e4-dc406496860b]
+padding=4
+tiles={"layoutDirection":"horizontal","tiles":[{"width":0.25},{"width":0.5},{"width":0.25}]}
+
 [Tiling][06dd21d2-4281-402a-bd5c-c4b09cdd6343][6d3f9ba4-da73-4743-b205-6a11572fa115]
 padding=4
 tiles={"layoutDirection":"horizontal","tiles":[{"width":0.25},{"width":0.5},{"width":0.25}]}

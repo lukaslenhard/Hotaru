@@ -5,9 +5,16 @@
 #   wallpaper.sh pick         choose one with rofi (thumbnails)
 #   wallpaper.sh <file>       set a specific image
 set -euo pipefail
-WALLDIR="${WALLDIR:-$HOME/Pictures/Wallpapers}"
+# English desktop: ~/Pictures/Wallpapers; German laptop: ~/Bilder/Wallpaper
+if [[ -z ${WALLDIR:-} ]]; then
+    for d in "$HOME/Pictures/Wallpapers" "$(xdg-user-dir PICTURES 2>/dev/null)/Wallpaper" "$(xdg-user-dir PICTURES 2>/dev/null)/Wallpapers"; do
+        [[ -d $d ]] && { WALLDIR=$d; break; }
+    done
+    WALLDIR=${WALLDIR:-$HOME/Pictures/Wallpapers}
+fi
 STATE="${XDG_CACHE_HOME:-$HOME/.cache}/ember/wallpaper"
 DEFAULT="$HOME/Pictures/Wallpapers/wallhaven-yq2z7x_3840x2160.png"
+[[ -f $DEFAULT ]] || DEFAULT="$(find -L "$WALLDIR" -maxdepth 1 -type f \( -iname "*.png" -o -iname "*.jpg" \) | sort | head -1)"
 mkdir -p "$(dirname "$STATE")"
 
 # wait for the daemon on login

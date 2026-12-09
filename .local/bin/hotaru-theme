@@ -16,7 +16,7 @@ Generated files (do not edit by hand, they are overwritten):
     ~/.config/hypr/ember/colors.lua       Hyprland borders, glow, blur tint
     ~/.config/waybar/colors.css           bar
     ~/.config/swaync/colors.css           notifications
-    ~/.config/wlogout/colors.css          power menu
+    ~/.config/wlogout/colors.css          power menu (+ icons.css, icons in ~/.cache/hotaru/wlogout/)
     ~/.config/rofi/colors.rasi            launcher + flyouts
     ~/.config/alacritty/colors.toml       terminal
     ~/.config/hypr/hyprlock.conf          lock screen (from ~/.config/hotaru/templates/)
@@ -621,6 +621,50 @@ def btop_theme(p):
     return f"# {HEADER}\n" + "".join(f'theme[{k}]="{v}"\n' for k, v in rows.items())
 
 
+# power menu icons (Material Design Icons, Apache-2.0), rendered in the palette:
+# wlogout can't recolour its stock PNGs, so draw our own, plain + hover variants
+WLOGOUT_ICONS = {
+    "lock": "M12,17C10.89,17 10,16.1 10,15C10,13.89 10.89,13 12,13A2,2 0 0,1 14,15A2,2 0 0,1 12,17"
+            "M18,20V10H6V20H18M18,8A2,2 0 0,1 20,10V20A2,2 0 0,1 18,22H6C4.89,22 4,21.1 4,20V10"
+            "C4,8.89 4.89,8 6,8H7V6A5,5 0 0,1 12,1A5,5 0 0,1 17,6V8H18M12,3A3,3 0 0,0 9,6V8H15V6"
+            "A3,3 0 0,0 12,3Z",
+    "logout": "M17 7L15.59 8.41L18.17 11H8V13H18.17L15.59 15.58L17 17L22 12M4 5H12V3H4C2.9 3 2 3.9 2 5"
+              "V19C2 20.1 2.9 21 4 21H12V19H4V5Z",
+    "suspend": "M13,16V8H15V16H13M9,16V8H11V16H9M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22A10,10 0 0,1 2,12"
+               "A10,10 0 0,1 12,2M12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4Z",
+    "reboot": "M12,4C14.1,4 16.1,4.8 17.6,6.3C20.7,9.4 20.7,14.5 17.6,17.6C15.8,19.5 13.3,20.2 10.9,19.9"
+              "L11.4,17.9C13.1,18.1 14.9,17.5 16.2,16.2C18.5,13.9 18.5,10.1 16.2,7.7C15.1,6.6 13.5,6 12,6"
+              "V10.6L7,5.6L12,0.6V4M6.3,17.6C3.7,15 3.3,11 5.1,7.9L6.6,9.4C5.5,11.6 5.9,14.4 7.8,16.2"
+              "C8.3,16.7 8.9,17.1 9.6,17.4L9,19.4C8,19 7.1,18.4 6.3,17.6Z",
+    "shutdown": "M16.56,5.44L15.11,6.89C16.84,7.94 18,9.83 18,12A6,6 0 0,1 12,18A6,6 0 0,1 6,12"
+                "C6,9.83 7.16,7.94 8.88,6.88L7.44,5.44C5.36,6.88 4,9.28 4,12A8,8 0 0,0 12,20"
+                "A8,8 0 0,0 20,12C20,9.28 18.64,6.88 16.56,5.44M13,3H11V13H13",
+}
+WLOGOUT_ICON_DIR = CACHE / "hotaru" / "wlogout"
+
+
+def write_wlogout_icons(p):
+    """~/.cache/hotaru/wlogout/<name>[-hover].png + ~/.config/wlogout/icons.css"""
+    WLOGOUT_ICON_DIR.mkdir(parents=True, exist_ok=True)
+    css = [f"/* {HEADER} */"]
+    for name, path in WLOGOUT_ICONS.items():
+        for suffix, colour in (("", p["ember"]), ("-hover", p["base"])):
+            svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="256" height="256">'
+                   f'<path fill="#{colour}" d="{path}"/></svg>')
+            src = WLOGOUT_ICON_DIR / f"{name}{suffix}.svg"
+            png = src.with_suffix(".png")
+            if not (src.exists() and src.read_text() == svg and png.exists()):
+                src.write_text(svg)
+                try:
+                    subprocess.run(["rsvg-convert", "-o", str(png), str(src)], check=True, timeout=10)
+                except (OSError, subprocess.SubprocessError) as e:
+                    print(f"hotaru-theme: power menu icon failed ({e})", file=sys.stderr)
+        css.append(f'#{name} {{ background-image: image(url("{WLOGOUT_ICON_DIR}/{name}.png")); }}')
+        css.append(f'#{name}:hover, #{name}:focus {{ '
+                   f'background-image: image(url("{WLOGOUT_ICON_DIR}/{name}-hover.png")); }}')
+    write(CFG / "wlogout" / "icons.css", "\n".join(css) + "\n")
+
+
 def write_btop(p):
     d = CFG / "btop"
     write(d / "themes" / "hotaru.theme", btop_theme(p))
@@ -651,6 +695,7 @@ def apply(pal):
     write_kde(pal)
     write_gtk(pal)
     write_btop(pal)
+    write_wlogout_icons(pal)
     write(CFG / "waybar" / "colors.jsonc", waybar_include(pal))
     write(PALETTE_OUT, json.dumps(pal, indent=2) + "\n")
     reload_running()

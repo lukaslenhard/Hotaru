@@ -1,8 +1,9 @@
 {
   "from_wallpaper": true,
-  "scheme": "scheme-content",
-  "prefer": "saturation",
+  "scheme": "scheme-monochrome",
+  "prefer": "darkness",
   "preset": "kohaku",
   "accent": null,
-  "glass": true
+  "glass": true,
+  "app_glass": 0.78
 }

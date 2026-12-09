@@ -32,8 +32,27 @@ else                       hello="こんばんは · good evening"
 fi
 mesg="<b>${hello}</b>   ·   $(LC_TIME=en_GB.UTF-8 date '+%A, %-d %B   ·   %H:%M')"
 
+# rofi's desktop cache never notices installed/removed apps: drop it when an
+# applications folder changed after it was written
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/rofi-drun-desktop.cache"
+if [[ -f $cache ]]; then
+    for d in /usr/share/applications "$HOME/.local/share/applications" \
+             /var/lib/flatpak/exports/share/applications "$HOME/.local/share/flatpak/exports/share/applications"; do
+        [[ $d -nt $cache ]] && { rm -f "$cache"; break; }
+    done
+fi
+
+# only offer the calc/emoji tabs if their rofi plugins are installed
+# (rofi-calc, rofi-emoji); a missing plugin makes rofi refuse to start
+modi="drun"
+for m in calc emoji; do
+    if [[ -e /usr/lib/rofi/$m.so ]]; then modi+=",$m"
+    elif [[ $show == "$m" ]]; then show=drun; fi
+done
+modi+=",web:$HOME/.local/bin/hotaru-websearch"
+
 exec rofi -show "$show" \
-    -modi "drun,calc,emoji,web:$HOME/.local/bin/hotaru-websearch" \
+    -modi "$modi" \
     -theme launcher \
     -mesg "$mesg" \
     -display-drun "󰀻  apps" \

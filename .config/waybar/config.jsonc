@@ -104,16 +104,38 @@
 
     "group/system": {
         "orientation": "horizontal",
-        "modules": ["pulseaudio", "bluetooth", "network"]
+        "modules": ["battery", "backlight", "pulseaudio", "bluetooth", "network"]
     },
     "pulseaudio": {
-        "format": "{icon} {volume}%",
-        "format-muted": "󰝟 muted",
+        "format": "{icon}",
+        "format-muted": "󰝟",
+        "tooltip-format": "{desc}  ·  {volume}%",
         "format-icons": { "headphone": "󰋋", "default": ["󰕿", "󰖀", "󰕾"] },
         "scroll-step": 5,
         "on-click": "~/.local/bin/hotaru-flyout-open sound",
         "on-click-middle": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
         "on-click-right": "pavucontrol"
+    },
+    // laptop only: both hide themselves on machines without a backlight / battery
+    "backlight": {
+        "format": "{icon}",
+        "format-icons": ["󰃞", "󰃟", "󰃝", "󰃠"],
+        "tooltip-format": "Brightness {percent}%  ·  scroll to adjust",
+        "scroll-step": 5,
+        "on-click": "~/.local/bin/hotaru-flyout-open brightness",
+        "on-scroll-up": "brightnessctl -q -c backlight set 5%+",
+        "on-scroll-down": "brightnessctl -q -c backlight -n 1% set 5%-"
+    },
+    "battery": {
+        "states": { "warning": 25, "critical": 12 },
+        "format": "{icon}",
+        "format-charging": "󰂄",
+        "format-plugged": "󰚥",
+        "format-full": "󰁹",
+        "format-icons": ["󰂎", "󰁺", "󰁻", "󰁼", "󰁽", "󰁾", "󰁿", "󰂀", "󰂁", "󰂂", "󰁹"],
+        "tooltip-format": "{capacity}%  ·  {timeTo}  ·  {power:.1f} W",
+        "interval": 30,
+        "on-click": "~/.local/bin/hotaru-flyout-open battery"
     },
     "bluetooth": {
         "format": "󰂯",

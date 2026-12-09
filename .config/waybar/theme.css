@@ -1,1 +1,9 @@
-/* Islands (solid): written by Hotaru Settings > Bar */
+/* Glass strip (full width): written by Hotaru Settings > Bar */
+window#waybar { background: alpha(@base, 0.55); border-bottom: 1px solid alpha(@text, 0.08); }
+#custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, #tray, #custom-notifications, #custom-power { background: transparent; border-color: transparent; }
+#custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, #tray, #custom-notifications, #custom-power { padding: 0 10px; }
+#sensors, #system { padding: 0; }
+#temperature, #pulseaudio, #backlight, #bluetooth, #network, #battery { padding: 0 10px; margin-right: 8px; }
+#temperature.gpu, #network { margin-right: 0; }
+#workspaces { padding: 0 4px; }
+#tray.empty { padding: 0; margin: 0 -4px; }
