@@ -59,12 +59,18 @@ wallpaper and the whole desktop recolours itself.
 - **Workspace overview** (`Super + A`, 3 fingers up): all workspaces with their
   windows; drag windows between them. 3-finger swipes switch workspaces.
 - **Desktop widgets:** clock, calendar and system stats on the wallpaper.
+- **Launcher** (`Super + Space`, the 蛍 button in the bar): one window with
+  tabs for apps, a calculator, emoji and web search.
+- **Hotaru Hello:** a welcome app on first login (replaces CachyOS Hello).
+- **Gaming:** while a game is open, the power profile switches to performance
+  and back afterwards.
 - **Hotaru Update** (replaces cachy-update): an icon in the bar shows whether
   updates are waiting; click for the list (repos, AUR, Flatpak, Hotaru), middle-click
   to update. The updater shows Arch news first and cleans up afterwards
   (orphans, `.pacnew` files, package cache, restart after a new kernel).
   Hotaru updates itself in the same run: new commits in this repo are pulled,
-  your own settings and palette are kept, and the desktop reloads.
+  your own settings and palette are kept, and the desktop reloads
+  (see [Updates](#updates)).
 - **Lock screen** with wallpaper, battery and what's playing; **media flyout**
   with cover art; **dropdown terminal** (`Super + ^`); clipboard history with
   image previews.
@@ -106,18 +112,26 @@ wallpaper and the whole desktop recolours itself.
 | `.config/environment.d/` | Session environment (GTK glass fix) |
 | `.local/bin/hotaru-theme` | Palette engine: wallpaper → colours → every app |
 | `.local/bin/hotaru-settings` | The settings app |
-| `.local/bin/hotaru-flyout` | Bar flyouts for sound, Bluetooth and network |
+| `.local/bin/hotaru-flyout`, `hotaru-flyout-open` | Bar flyouts: sound, Bluetooth, network, brightness, battery, media, updates |
+| `.local/bin/hotaru-launcher`, `hotaru-websearch` | App launcher (apps, calculator, emoji, web search) |
+| `.local/bin/hotaru-hello` | Welcome app |
 | `.local/bin/hotaru-fetch` | Terminal greeting (`HOTARU_FETCH_PRIVATE=1` hides user, host and IP) |
 | `.local/bin/hotaru-btop` | Floating btop, opened by clicking the temperatures |
 | `.local/bin/hotaru-daemon` | Battery warnings and charge limit, wallpaper slideshow, night light |
+| `.local/bin/hotaru-gamemode` | Performance power profile while a game is open |
+| `.local/bin/hotaru-lockinfo` | Battery and now-playing lines on the lock screen |
 | `.local/bin/hotaru-overview`, `hotaru-widgets` | Workspace overview, desktop widgets |
-| `.local/bin/hotaru-shot`, `hotaru-record`, `hotaru-osd` | Screenshots with preview, screen recording, volume/brightness OSD |
-| `.local/bin/hotaru-update`, `.config/systemd/user/hotaru-update.*` | Update checker (timer), bar icon and updater |
+| `.local/bin/hotaru-shot`, `hotaru-shot-popup`, `hotaru-record`, `hotaru-osd` | Screenshots with preview card and pinning, screen recording, volume/brightness OSD |
+| `.local/bin/hotaru-update`, `.config/systemd/user/hotaru-update.*` | Update checker (timer), bar icon and updater, also for Hotaru itself |
+| `.config/mimeapps.list` | Default apps (PDFs open in Zen, …) |
 | `.local/bin/hotaru-install` | Sets everything up on a fresh install |
-| `.config/kde*`, `.local/share/plasma`, `.config/Code - OSS/` | The older KDE Plasma "Ember" theme and VS Code theme, still usable as a second session |
+| `.config/kde*`, `.config/kwin*`, `.local/share/plasma`, `.config/better-blur-rebuild/` | The older KDE Plasma "Ember" theme, still usable as a second session |
+| `.config/Code - OSS/` | VS Code settings (its "Hotaru" colour theme is generated) |
 
 Generated colour files (`colors.css`, `colors.rasi`, `hyprlock.conf`, …) are not
-tracked: `hotaru-theme apply` writes them.
+tracked: `hotaru-theme apply` writes them. `kdeglobals` and
+`.config/hotaru/settings.json` are tracked but differ per machine; updates keep
+your local version of them.
 
 ## Install
 
@@ -152,7 +166,8 @@ sudo install -m 644 ~/.config/hotaru/system/zz-hotaru-os-release.hook /etc/pacma
 ## How it works
 
 A bare git repo in `~/.dotfiles` with `$HOME` as the work tree, so files stay
-where they belong: no symlinks, no install script. Untracked files are hidden
+where they belong, with no symlinks (`hotaru-install` only does the first
+setup). Untracked files are hidden
 (`status.showUntrackedFiles no`), so only files you explicitly `add` are tracked.
 
 ```fish
@@ -168,7 +183,7 @@ dotfiles push
 ### Restore on a new machine
 
 ```sh
-git clone --bare <repo-url> ~/.dotfiles
+git clone --bare https://github.com/lukaslenhard/Hotaru.git ~/.dotfiles
 alias dotfiles='git --git-dir=$HOME/.dotfiles --work-tree=$HOME'
 dotfiles checkout            # move conflicting files away first if it complains
 dotfiles config status.showUntrackedFiles no
@@ -176,6 +191,23 @@ hotaru-theme apply           # generate all colour files
 ```
 
 Then log in to the Hyprland session.
+
+### Updates
+
+Hotaru Update (the icon in the bar) treats new commits in this repo like package
+updates: they show up next to repo, AUR and Flatpak updates and are applied in
+the same run. Applying them:
+
+- pulls the new commits (a local commit you haven't pushed yet is kept on top);
+- keeps your own version of per-machine files: `.config/hotaru/*.json`,
+  `kdeglobals` and the generated colour files;
+- backs up a file the update adds that you already had, to
+  `~/.local/state/hotaru-update/replaced/`;
+- stops without changing anything if you edited a file the update also changes;
+- regenerates the palette, reloads Hyprland, the bar and notifications, and
+  restarts changed Hotaru tools, systemd units and the pacman hook.
+
+Turn it off in Hotaru Settings → Updates → *Include Hotaru updates*.
 
 ## Credits
 
