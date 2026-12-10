@@ -141,6 +141,7 @@ wallpaper and the whole desktop recolours itself.
 | `.local/bin/hotaru-shot`, `hotaru-shot-popup`, `hotaru-record`, `hotaru-osd` | Screenshots with preview card and pinning, screen recording, volume/brightness OSD |
 | `.local/bin/hotaru-update`, `.config/systemd/user/hotaru-update.*` | Update checker (timer), bar icon and updater, also for Hotaru itself |
 | `.config/mimeapps.list` | Default apps (PDFs open in Zen, …) |
+| `.config/MangoHud/MangoHud.conf` | MangoHud overlay for games (`mangohud %command%`), hidden until `Right Shift + F12` |
 | `.local/bin/hotaru-install` | Sets everything up on a fresh install |
 | `.config/kde*`, `.config/kwin*`, `.local/share/plasma`, `.config/better-blur-rebuild/` | The older KDE Plasma "Ember" theme, still usable as a second session |
 | `.config/Code - OSS/` | VS Code settings (its "Hotaru" colour theme is generated) |
