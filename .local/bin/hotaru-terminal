@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""hotaru-terminal 蛍: one set of terminal settings for every terminal you have.
+
+    hotaru-terminal open [--class C] [--title T] [-e CMD ...]   open the default terminal
+    hotaru-terminal apply [--colors]     write settings (+ palette) into every installed terminal
+    hotaru-terminal list                 installed terminals as JSON
+
+Settings live in ~/.config/hotaru/desktop.json under "terminal" (Hotaru Settings > Terminal);
+colours come from the palette hotaru-theme writes (~/.cache/hotaru/palette.json).
+Each terminal gets a small Hotaru-owned file that its own config includes, so your
+own config stays yours. Alacritty is the exception: its single TOML file is edited
+line by line, keeping comments.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+CFG = HOME / ".config"
+DESKTOP = CFG / "hotaru" / "desktop.json"
+PALETTE = HOME / ".cache" / "hotaru" / "palette.json"
+MANAGED = "# managed by Hotaru Settings (Terminal page); your own settings go in the main config"
+
+# id: (name, binary, desktop id, can set a window class, how to pass class/title/command)
+TERMINALS = {
+    "alacritty": ("Alacritty", "alacritty", "Alacritty.desktop", True),
+    "kitty":     ("kitty", "kitty", "kitty.desktop", True),
+    "foot":      ("foot", "foot", "org.codeberg.dnkl.foot.desktop", True),
+    "ghostty":   ("Ghostty", "ghostty", "com.mitchellh.ghostty.desktop", True),
+    "konsole":   ("Konsole", "konsole", "org.kde.konsole.desktop", False),
+}
+
+DEFAULTS = {"default": None, "font": "monospace", "size": 10.0, "weight": "bold",
+            "opacity": 0.85, "padding": 12, "cursor": "block", "blink": False,
+            "scrollback": 10000, "palette": True}
+CURSORS = ("block", "beam", "underline")
+
+
+def installed():
+    return [t for t, (_n, binary, _d, _c) in TERMINALS.items() if shutil.which(binary)]
+
+
+def read_json(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def settings():
+    """Saved terminal settings; on first run taken from the current Alacritty config."""
+    st = dict(DEFAULTS)
+    saved = read_json(DESKTOP, {}).get("terminal")
+    if saved is None:
+        st.update(alacritty_current())
+    else:
+        st.update(saved)
+    have = installed()
+    if st["default"] not in have:
+        st["default"] = have[0] if have else None
+    st["cursor"] = st["cursor"] if st["cursor"] in CURSORS else "block"
+    return st
+
+
+def palette():
+    p = read_json(PALETTE, None)
+    if not p or "ansi" not in p:
+        return None
+    n = p["ansi"]
+    normal = [p["surface"], n["red"], n["green"], n["yellow"], n["blue"], n["magenta"], n["cyan"], p["text"]]
+    bright = [p["ash"], n["bright_red"], n["bright_green"], n["bright_yellow"], n["bright_blue"],
+              n["bright_magenta"], n["bright_cyan"], n["bright_white"]]
+    return {"bg": p["base"], "fg": p["text"], "cursor": p["ember"], "sel": p["ember"],
+            "colors": [c.lower() for c in normal + bright]}
+
+
+def num(v):
+    """10.0 -> 10, 10.5 -> 10.5"""
+    v = round(float(v), 2)
+    return int(v) if v == int(v) else v
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)
+
+
+def ensure_line(path, line, header=""):
+    """Make sure `line` is in the file (at the top), creating the file if needed."""
+    text = path.read_text() if path.exists() else header
+    if line not in text.splitlines():
+        write(path, line + "\n" + text)
+
+
+def quiet(*cmd):
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+# ── alacritty ────────────────────────────────────────────────────────────
+ALACRITTY = CFG / "alacritty" / "alacritty.toml"
+
+
+def alacritty_current():
+    import tomllib
+    try:
+        c = tomllib.loads(ALACRITTY.read_text())
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    f = c.get("font", {})
+    out["size"] = float(f.get("size", DEFAULTS["size"]))
+    out["font"] = f.get("normal", {}).get("family", "monospace")
+    out["weight"] = "bold" if "bold" in str(f.get("normal", {}).get("style", "")).lower() else "regular"
+    w = c.get("window", {})
+    out["opacity"] = float(w.get("opacity", 1.0))
+    out["padding"] = int(w.get("padding", {}).get("x", 12))
+    cur = c.get("cursor", {}).get("style", "Block")
+    shape = cur.get("shape", "Block") if isinstance(cur, dict) else cur
+    out["cursor"] = str(shape).lower() if str(shape).lower() in CURSORS else "block"
+    out["blink"] = isinstance(cur, dict) and str(cur.get("blinking", "Off")).lower() in ("on", "always")
+    out["scrollback"] = int(c.get("scrolling", {}).get("history", 10000))
+    out["palette"] = "colors.toml" in str(c.get("general", {}).get("import", ""))
+    return out
+
+
+def toml_set(text, section, key, value):
+    """Set `key = value` inside [section], keeping comments and layout."""
+    lines = text.splitlines(keepends=True)
+    sect, start = None, None
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*\[\[?([^\]]+)\]\]?", line)
+        if m:
+            if sect == section and start is not None:
+                break
+            sect = m.group(1).strip()
+            if sect == section and not line.lstrip().startswith("[["):
+                start = i
+            continue
+        if sect == section and start is not None and re.match(rf"\s*{re.escape(key)}\s*=", line):
+            comment, quote = "", None
+            for j, ch in enumerate(line):          # first # outside a string
+                if quote:
+                    quote = None if ch == quote else quote
+                elif ch in "\"'":
+                    quote = ch
+                elif ch == "#":
+                    comment = "   " + line[j:].rstrip("\n")
+                    break
+            lines[i] = f"{key} = {value}{comment}\n"
+            return "".join(lines)
+    if start is not None:
+        lines.insert(start + 1, f"{key} = {value}\n")
+        return "".join(lines)
+    return text.rstrip("\n") + f"\n\n[{section}]\n{key} = {value}\n"
+
+
+def apply_alacritty(st, _pal):
+    if not ALACRITTY.exists():
+        write(ALACRITTY, "[general]\nlive_config_reload = true\n")
+    t = ALACRITTY.read_text()
+    fam = json.dumps(st["font"])
+    styles = {"font.normal": "Regular", "font.bold": "Bold", "font.italic": "Italic",
+              "font.bold_italic": "Bold Italic"}
+    if st["weight"] == "bold":
+        styles = {"font.normal": "Bold", "font.bold": "Black", "font.italic": "Bold Italic",
+                  "font.bold_italic": "Black Italic"}
+    t = toml_set(t, "font", "size", num(st["size"]))
+    for sec, style in styles.items():
+        t = toml_set(t, sec, "family", fam)
+        t = toml_set(t, sec, "style", json.dumps(style))
+    t = toml_set(t, "window", "opacity", round(float(st["opacity"]), 2))
+    p = int(st["padding"])
+    t = toml_set(t, "window", "padding", "{ x = %d, y = %d }" % (p, max(0, p - 2)))
+    t = toml_set(t, "cursor", "style", '{ shape = "%s", blinking = "%s" }'
+                 % (st["cursor"].capitalize(), "On" if st["blink"] else "Off"))
+    t = toml_set(t, "scrolling", "history", int(st["scrollback"]))
+    t = toml_set(t, "general", "import", '["~/.config/alacritty/colors.toml"]' if st["palette"] else "[]")
+    write(ALACRITTY, t)                 # alacritty reloads it on its own
+    # (colors.toml itself is written by hotaru-theme)
+
+
+# ── kitty ────────────────────────────────────────────────────────────────
+def apply_kitty(st, pal):
+    d = CFG / "kitty"
+    p = int(st["padding"])
+    style = "Bold" if st["weight"] == "bold" else "Regular"
+    lines = [MANAGED,
+             f'font_family family="{st["font"]}" style="{style}"',
+             "bold_font auto", "italic_font auto", "bold_italic_font auto",
+             f"font_size {num(st['size'])}",
+             f"background_opacity {round(float(st['opacity']), 2)}",
+             f"window_padding_width {max(0, p - 2)} {p}",
+             f"cursor_shape {st['cursor']}",
+             f"cursor_blink_interval {-1 if st['blink'] else 0}",
+             f"scrollback_lines {int(st['scrollback'])}"]
+    if st["palette"] and pal:
+        c = pal["colors"]
+        lines += [f"background #{pal['bg']}", f"foreground #{pal['fg']}",
+                  f"cursor #{pal['cursor']}", f"cursor_text_color #{pal['bg']}",
+                  f"selection_background #{pal['sel']}", f"selection_foreground #{pal['bg']}"]
+        lines += [f"color{i} #{c[i]}" for i in range(16)]
+    write(d / "hotaru.conf", "\n".join(lines) + "\n")
+    ensure_line(d / "kitty.conf", "include hotaru.conf", "# kitty config; Hotaru's part is in hotaru.conf\n")
+    quiet("pkill", "-USR1", "-x", "kitty")      # kitty re-reads its config
+
+
+# ── foot ─────────────────────────────────────────────────────────────────
+def apply_foot(st, pal):
+    d = CFG / "foot"
+    p = int(st["padding"])
+    w = ":weight=bold" if st["weight"] == "bold" else ""
+    lines = [MANAGED, "[main]", f"font={st['font']}:size={num(st['size'])}{w}",
+             f"pad={p}x{max(0, p - 2)}", "", "[scrollback]", f"lines={int(st['scrollback'])}",
+             "", "[cursor]", f"style={st['cursor']}", f"blink={'yes' if st['blink'] else 'no'}",
+             "", "[colors]", f"alpha={round(float(st['opacity']), 2)}"]
+    if st["palette"] and pal:
+        c = pal["colors"]
+        lines += [f"background={pal['bg']}", f"foreground={pal['fg']}",
+                  f"cursor={pal['bg']} {pal['cursor']}",
+                  f"selection-background={pal['sel']}", f"selection-foreground={pal['bg']}"]
+        lines += [f"regular{i}={c[i]}" for i in range(8)] + [f"bright{i}={c[8 + i]}" for i in range(8)]
+    write(d / "hotaru.ini", "\n".join(lines) + "\n")
+    ensure_line(d / "foot.ini", "include=~/.config/foot/hotaru.ini", "# foot config; Hotaru's part is in hotaru.ini\n")
+    # foot has no live reload: new windows get it
+
+
+# ── ghostty ──────────────────────────────────────────────────────────────
+def apply_ghostty(st, pal):
+    d = CFG / "ghostty"
+    p = int(st["padding"])
+    lines = [MANAGED, f"font-family = {st['font']}",
+             f"font-style = {'Bold' if st['weight'] == 'bold' else 'Regular'}",
+             f"font-size = {num(st['size'])}",
+             f"background-opacity = {round(float(st['opacity']), 2)}",
+             f"window-padding-x = {p}", f"window-padding-y = {max(0, p - 2)}",
+             f"cursor-style = {'bar' if st['cursor'] == 'beam' else st['cursor']}",
+             f"cursor-style-blink = {'true' if st['blink'] else 'false'}"]
+    if st["palette"] and pal:
+        c = pal["colors"]
+        lines += [f"background = #{pal['bg']}", f"foreground = #{pal['fg']}",
+                  f"cursor-color = #{pal['cursor']}", f"selection-background = #{pal['sel']}",
+                  f"selection-foreground = #{pal['bg']}"]
+        lines += [f"palette = {i}=#{c[i]}" for i in range(16)]
+    write(d / "hotaru", "\n".join(lines) + "\n")
+    ensure_line(d / "config", "config-file = hotaru", "# ghostty config; Hotaru's part is in ./hotaru\n")
+    quiet("pkill", "-USR2", "-x", "ghostty")
+
+
+# ── konsole ──────────────────────────────────────────────────────────────
+def apply_konsole(st, pal):
+    d = HOME / ".local" / "share" / "konsole"
+    rgb = lambda h: ",".join(str(int(h[i:i + 2], 16)) for i in (0, 2, 4))     # noqa: E731
+    weight = 700 if st["weight"] == "bold" else 400
+    prof = [MANAGED, "[Appearance]",
+            f"ColorScheme={'Hotaru' if st['palette'] and pal else 'Breeze'}",
+            f"Font={st['font']},{num(st['size'])},-1,5,{weight},0,0,0,0,0",
+            "", "[Cursor Options]", f"CursorShape={ {'block': 0, 'beam': 1, 'underline': 2}[st['cursor']] }",
+            "", "[General]", "Name=Hotaru", "Parent=FALLBACK/", f"TerminalMargin={int(st['padding'])}",
+            "", "[Scrolling]", f"HistorySize={int(st['scrollback'])}",
+            "", "[Terminal Features]", f"BlinkingCursorEnabled={'true' if st['blink'] else 'false'}"]
+    write(d / "Hotaru.profile", "\n".join(prof) + "\n")
+    if pal:
+        c = pal["colors"]
+        sch = [MANAGED, "[General]", "Description=Hotaru", f"Opacity={round(float(st['opacity']), 2)}",
+               "Blur=true", "", "[Background]", f"Color={rgb(pal['bg'])}", "",
+               "[BackgroundIntense]", f"Color={rgb(pal['bg'])}", "",
+               "[Foreground]", f"Color={rgb(pal['fg'])}", "", "[ForegroundIntense]", f"Color={rgb(c[15])}", ""]
+        for i in range(8):
+            sch += [f"[Color{i}]", f"Color={rgb(c[i])}", "", f"[Color{i}Intense]", f"Color={rgb(c[8 + i])}", ""]
+        write(d / "Hotaru.colorscheme", "\n".join(sch))
+    if shutil.which("kwriteconfig6"):
+        quiet("kwriteconfig6", "--file", "konsolerc", "--group", "Desktop Entry",
+              "--key", "DefaultProfile", "Hotaru.profile")
+
+
+BACKENDS = {"alacritty": apply_alacritty, "kitty": apply_kitty, "foot": apply_foot,
+            "ghostty": apply_ghostty, "konsole": apply_konsole}
+
+
+def apply(st=None):
+    st = st or settings()
+    pal = palette()
+    errors = []
+    for t in installed():
+        try:
+            BACKENDS[t](st, pal)
+        except Exception as e:          # one broken config must not stop the others
+            errors.append(f"{TERMINALS[t][0]}: {e}")
+    # apps started with Terminal=true (xdg-terminal-exec) use the default one too
+    if st.get("default"):
+        others = [t for t in installed() if t != st["default"]]
+        write(CFG / "xdg-terminals.list", "".join(TERMINALS[t][2] + "\n" for t in [st["default"]] + others))
+    return errors
+
+
+# ── launching ────────────────────────────────────────────────────────────
+def command(term, cls=None, title=None, cmd=None):
+    if term == "alacritty":
+        a = ["alacritty"] + (["--class", cls] if cls else []) + (["-T", title] if title else [])
+        return a + (["-e"] + cmd if cmd else [])
+    if term == "kitty":
+        return ["kitty"] + (["--class", cls] if cls else []) + (["-T", title] if title else []) + (cmd or [])
+    if term == "foot":
+        return ["foot"] + (["-a", cls] if cls else []) + (["-T", title] if title else []) + (cmd or [])
+    if term == "ghostty":
+        a = ["ghostty"] + ([f"--class={cls}"] if cls else []) + ([f"--title={title}"] if title else [])
+        return a + (["-e"] + cmd if cmd else [])
+    if term == "konsole":
+        return ["konsole"] + (["-p", f"tabtitle={title}"] if title else []) + (["-e"] + cmd if cmd else [])
+    return [term] + (["-e"] + cmd if cmd else [])
+
+
+def open_terminal(argv):
+    cls = title = None
+    cmd = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--class" and i + 1 < len(argv):
+            cls, i = argv[i + 1], i + 2
+        elif a == "--title" and i + 1 < len(argv):
+            title, i = argv[i + 1], i + 2
+        elif a == "-e":
+            cmd = argv[i + 1:]
+            break
+        else:
+            i += 1
+    st = settings()
+    term = st["default"]
+    if cls and term and not TERMINALS[term][3]:
+        # window rules (dropdown, update window) need a class: use one that can set it
+        term = next((t for t in installed() if TERMINALS[t][3]), term)
+    if not term:
+        sys.exit("hotaru-terminal: no terminal installed")
+    argv = command(term, cls, title, cmd)
+    os.execvp(argv[0], argv)
+
+
+def main(argv):
+    what = argv[1] if len(argv) > 1 else "open"
+    if what == "open":
+        open_terminal(argv[2:])
+    elif what == "apply":
+        for e in apply():
+            print("hotaru-terminal:", e, file=sys.stderr)
+    elif what == "list":
+        st = settings()
+        print(json.dumps([{"id": t, "name": TERMINALS[t][0], "default": t == st["default"]}
+                          for t in installed()]))
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

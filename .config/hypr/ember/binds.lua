@@ -1,13 +1,37 @@
 local look = require("ember.look")
 local S    = os.getenv("HOME") .. "/.config/hypr/scripts/"
 
-local terminal = "alacritty"
+local BIN      = os.getenv("HOME") .. "/.local/bin/"
+local terminal = BIN .. "hotaru-terminal open"   -- default terminal: Hotaru Settings > Terminal
 local files    = "nautilus --new-window"
 local browser  = "zen-browser"
-local launcher = os.getenv("HOME") .. "/.local/bin/hotaru-launcher"
+local launcher = BIN .. "hotaru-launcher"
+
+-- Shortcuts changed in Hotaru Settings > Shortcuts (generated ember/keys.lua):
+--   K.remap["SUPER + Return"] = "SUPER + T"   (false = turned off),  K.custom = { {keys, cmd, desc} }
+local ok, K = pcall(require, "ember.keys")
+if not ok or type(K) ~= "table" then K = {} end
+local remap = K.remap or {}
+
+-- "SHIFT + SUPER + q" and "SUPER + SHIFT + q" are the same shortcut: one spelling as the id
+local ORDER = { SUPER = 1, CTRL = 2, ALT = 3, SHIFT = 4 }
+local function norm(keys)
+    local mods, key = {}, ""
+    for raw in keys:gmatch("[^+]+") do
+        local part = raw:match("^%s*(.-)%s*$")
+        if ORDER[part:upper()] then mods[#mods + 1] = part:upper() else key = part end
+    end
+    table.sort(mods, function(a, c) return ORDER[a] < ORDER[c] end)
+    mods[#mods + 1] = key
+    return table.concat(mods, " + ")
+end
 
 local M = "SUPER"
-local function b(keys, dsp, opts) hl.bind(keys, dsp, opts) end
+local function b(keys, dsp, opts)
+    local new = remap[norm(keys)]
+    if new == false then return end
+    hl.bind(new or keys, dsp, opts)
+end
 local exec = hl.dsp.exec_cmd
 
 -- ── Apps ─────────────────────────────────────────────────────────────────
@@ -15,7 +39,7 @@ b(M .. " + Return",      exec(terminal),                         { desc = "Termi
 b(M .. " + Space",       exec(launcher),                         { desc = "App launcher" })
 b(M .. " + R",           exec("rofi -show run"),                 { desc = "Run command" })
 b(M .. " + Tab",         exec("rofi -show window"),              { desc = "Window switcher" })
-b(M .. " + A",           exec(os.getenv("HOME") .. "/.local/bin/hotaru-overview"), { desc = "Workspace overview" })
+b(M .. " + A",           exec(BIN .. "hotaru-overview"), { desc = "Workspace overview" })
 b(M .. " + E",           exec(files),                            { desc = "Files" })
 b(M .. " + B",           exec(browser),                          { desc = "Browser" })
 b(M .. " + V",           exec(S .. "clipboard.sh"),              { desc = "Clipboard history" })
@@ -28,8 +52,8 @@ b(M .. " + SHIFT + C",   exec("hyprpicker -a"),                  { desc = "Colou
 b(M .. " + SHIFT + B",   exec("pkill -SIGUSR1 waybar"),          { desc = "Toggle bar" })
 b(M .. " + W",           exec(S .. "wallpaper.sh random"),       { desc = "Random wallpaper" })
 b(M .. " + SHIFT + W",   exec(S .. "wallpaper.sh pick"),         { desc = "Pick wallpaper" })
-b(M .. " + H",           exec(S .. "keybinds.sh"),               { desc = "Show keybinds (help)" })
-b(M .. " + I",           exec(os.getenv("HOME") .. "/.local/bin/hotaru-settings"), { desc = "Hotaru Settings" })
+b(M .. " + H",           exec(BIN .. "hotaru-keys"),             { desc = "Show all shortcuts" })
+b(M .. " + I",           exec(BIN .. "hotaru-settings"), { desc = "Hotaru Settings" })
 
 -- Glass: cycle blur variants live to compare them
 b(M .. " + ALT + G",         function() look.cycle_blur(1)  end, { desc = "Next blur variant" })
@@ -87,7 +111,7 @@ local function dropdown()
             return
         end
     end
-    hl.exec_cmd("alacritty --class hotaru-dropdown")
+    hl.exec_cmd(terminal .. " --class hotaru-dropdown")
 end
 b(M .. " + code:49",     dropdown,                                             { desc = "Dropdown terminal" })
 
@@ -107,3 +131,14 @@ b("XF86AudioNext",        exec("playerctl next"),       { locked = true })
 b("XF86AudioPrev",        exec("playerctl previous"),   { locked = true })
 b("XF86AudioPlay",        exec("playerctl play-pause"), { locked = true })
 b("XF86AudioPause",       exec("playerctl play-pause"), { locked = true })
+
+-- ── Your own shortcuts (Hotaru Settings > Shortcuts > Add) ───────────────
+for _, c in ipairs(K.custom or {}) do
+    if c.keys and c.cmd then b(c.keys, exec(c.cmd), { desc = c.desc or c.cmd }) end
+end
+
+-- Hotaru Settings records a new shortcut in this empty submap, so the keys reach
+-- the app instead of running; it leaves again by itself (and after 15 s at the latest).
+hl.define_submap("hotaru-capture", function()
+    hl.bind("SUPER + CTRL + ALT + SHIFT + F24", hl.dsp.submap("reset"))
+end)

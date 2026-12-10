@@ -18,7 +18,7 @@ Generated files (do not edit by hand, they are overwritten):
     ~/.config/swaync/colors.css           notifications
     ~/.config/wlogout/colors.css          power menu (+ icons.css, icons in ~/.cache/hotaru/wlogout/)
     ~/.config/rofi/colors.rasi            launcher + flyouts
-    ~/.config/alacritty/colors.toml       terminal
+    ~/.config/alacritty/colors.toml       terminal (others via hotaru-terminal)
     ~/.config/hypr/hyprlock.conf          lock screen (from ~/.config/hotaru/templates/)
     ~/.config/waybar/colors.jsonc         bar calendar + notification dot (included by config.jsonc)
     ~/.cache/hotaru/starship.toml         prompt (fish sets STARSHIP_CONFIG to it)
@@ -909,6 +909,11 @@ def apply(pal):
             print(f"hotaru-theme: {writer.__name__[6:]} theme failed ({e})", file=sys.stderr)
     write(CFG / "waybar" / "colors.jsonc", waybar_include(pal))
     write(PALETTE_OUT, json.dumps(pal, indent=2) + "\n")
+    # every other installed terminal (kitty, foot, ghostty, konsole) gets the palette too
+    try:
+        subprocess.run([str(Path.home() / ".local/bin/hotaru-terminal"), "apply"], timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"hotaru-theme: terminal colours failed ({e})", file=sys.stderr)
     reload_running()
 
 

@@ -59,6 +59,14 @@ wallpaper and the whole desktop recolours itself.
   (workspaces 1–5). Nothing changes until you press Apply, and it undoes
   itself after 15 seconds unless you keep it. *Identify* shows each
   display's name on that display.
+- **Shortcuts you can change:** click any shortcut in Settings > Shortcuts and
+  press the new keys (conflicts are caught; Backspace turns one off), or add
+  your own that run any command. `Super + H` shows every shortcut on one
+  screen, sorted into Apps, Windows, Workspaces, Screenshots and System.
+- **Any terminal:** Hotaru finds Alacritty, kitty, foot, Ghostty and Konsole.
+  Pick the default and set font, size, weight, opacity, padding, cursor and
+  scrollback once in Settings > Terminal (with a preview, live if `vte4` is
+  installed): every installed terminal gets the same look and the palette.
 - **Screenshots and recording:** `Print` opens a preview card (edit, pin on
   top, open folder, delete); `Super + Shift + R` records a region with a red
   dot and timer in the bar.
@@ -86,7 +94,7 @@ wallpaper and the whole desktop recolours itself.
 
 ## Shortcuts
 
-`Super + H` shows all of them. The main ones:
+`Super + H` shows all of them, and Settings > Shortcuts changes them. The main ones:
 
 | Keys | Action | Keys | Action |
 |---|---|---|---|
@@ -119,6 +127,8 @@ wallpaper and the whole desktop recolours itself.
 | `.local/bin/hotaru-theme` | Palette engine: wallpaper → colours → every app |
 | `.local/bin/hotaru-settings` | The settings app |
 | `.local/bin/hotaru-identify` | Shows each display's name on it (Settings > Displays > Identify) |
+| `.local/bin/hotaru-keys` | The `Super + H` shortcut sheet (also lists shortcuts for Settings) |
+| `.local/bin/hotaru-terminal` | Opens the default terminal; writes the terminal settings and palette into every installed terminal |
 | `.local/bin/hotaru-flyout`, `hotaru-flyout-open` | Bar flyouts: sound, Bluetooth, network, brightness, battery, media, updates |
 | `.local/bin/hotaru-launcher`, `hotaru-websearch` | App launcher (apps, calculator, emoji, web search) |
 | `.local/bin/hotaru-hello` | Welcome app |

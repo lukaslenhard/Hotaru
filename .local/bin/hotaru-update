@@ -346,6 +346,10 @@ open_window() {
         hyprctl dispatch 'hl.dsp.focus({ window = "class:hotaru-update" })' >/dev/null
         exit 0
     fi
+    # the default terminal (Hotaru Settings > Terminal), else the first one found
+    if [[ -x $HOME/.local/bin/hotaru-terminal ]]; then
+        exec "$HOME/.local/bin/hotaru-terminal" open --class hotaru-update --title "Hotaru Update" -e "$0" apply
+    fi
     for t in alacritty kitty foot konsole; do
         command -v $t >/dev/null || continue
         case $t in

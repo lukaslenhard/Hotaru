@@ -97,6 +97,7 @@ local glass_layers = {
     { ns = "hotaru-shot",                ignore = 0.10 },   -- screenshot popup (hotaru-shot)
     { ns = "hotaru-overview",            ignore = 0.0  },   -- workspace overview (hotaru-overview)
     { ns = "hotaru-widgets",             ignore = 0.10 },   -- desktop widgets (hotaru-widgets)
+    { ns = "hotaru-keys",                ignore = 0.0  },   -- shortcut sheet, SUPER+H (hotaru-keys)
 }
 for _, l in ipairs(glass_layers) do
     hl.layer_rule({
@@ -124,6 +125,12 @@ hl.layer_rule({
     name  = "rofi-anim",
     match = { namespace = "^rofi$" },
     animation = "popin 92%",
+})
+
+hl.layer_rule({
+    name  = "keys-anim",
+    match = { namespace = "^hotaru-keys$" },
+    animation = "fade",
 })
 
 hl.layer_rule({

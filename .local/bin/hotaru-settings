@@ -49,6 +49,21 @@ def load_engine():
 ENGINE = load_engine()
 
 
+def load_script(name, path):
+    """Import another Hotaru script (no .py ending) as a module."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+TERM = load_script("hotaru_terminal", BIN / "hotaru-terminal")   # terminal backends
+KEYS = load_script("hotaru_keys", BIN / "hotaru-keys")           # shortcut list + categories
+
+
 def add_icon_fallbacks():
     """The icon theme (Breeze) lacks some GNOME symbolic icons: fall back to
     Adwaita's for those only (search paths are used after the theme)."""
@@ -172,6 +187,25 @@ def write_user_lua(desk):
                      f"monitor = (i <= 5) and {json.dumps(main)} or {json.dumps(second)}, "
                      "default = (i == 1 or i == 6), persistent = (i <= 5) })\nend\n")
     USER_LUA.write_text("\n".join(parts))
+
+
+KEYS_LUA = HOME / ".config" / "hypr" / "ember" / "keys.lua"
+
+
+def write_keys_lua(desk):
+    """Shortcut changes for binds.lua: {remap = {[default] = new | false}, custom = {...}}."""
+    q = lambda s: json.dumps(s, ensure_ascii=False)      # noqa: E731  (a valid Lua string too)
+    keys = desk.get("keys", {})
+    out = [GENERATED, "return {", "    remap = {"]
+    for orig, v in sorted(keys.get("remap", {}).items()):
+        out.append(f"        [{q(orig)}] = {q(v['keys']) if v.get('keys') else 'false'},"
+                   f"   -- {v.get('desc', '')}")
+    out.append("    },")
+    out.append("    custom = {")
+    for c in keys.get("custom", []):
+        out.append(f"        {{ keys = {q(c['keys'])}, cmd = {q(c['cmd'])}, desc = {q(c['desc'])} }},")
+    out += ["    },", "}", ""]
+    KEYS_LUA.write_text("\n".join(out))
 
 
 def edid_hdr(output):
@@ -298,6 +332,10 @@ def palette_css(p):
     {"".join(f".swatch-{r} {{ background: #{p[r]}; }}" for r in ENGINE.ROLES)}
     .kbd {{ font-family: monospace; font-weight: 700; color: #{p['ember']};
             background: #{p['surface']}; border-radius: 6px; padding: 2px 8px; }}
+    .kbd-off {{ opacity: 0.45; text-decoration: line-through; }}
+    .capture-keys .kbd {{ font-size: 1.35em; padding: 4px 12px; }}
+    .term-frame {{ border-radius: 14px; border: 1px solid alpha(#{p['text']}, 0.10); }}
+    .term-frame > * {{ border-radius: 14px; }}
     """
 
 
@@ -2133,94 +2171,695 @@ class HotaruWindow(Adw.ApplicationWindow):
         return page
 
     # ── terminal ─────────────────────────────────────────────────────────
-    def alacritty_get(self, section, key, default):
-        import tomllib
-        try:
-            return tomllib.loads(ALACRITTY.read_text()).get(section, {}).get(key, default)
-        except (OSError, ValueError):
-            return default
-
-    def alacritty_set(self, section, key, value):
-        """Change one `key = value` line inside [section], keeping comments and layout."""
-        import re
-        lines = ALACRITTY.read_text().splitlines(keepends=True)
-        sect, done = None, False
-        for i, line in enumerate(lines):
-            m = re.match(r"\s*\[([^\]]+)\]", line)
-            if m:
-                sect = m.group(1).strip()
-                continue
-            if sect == section and re.match(rf"\s*{re.escape(key)}\s*=", line):
-                comment = line[line.index("#"):].rstrip("\n") if "#" in line else ""
-                lines[i] = f"{key} = {value}" + (f"   {comment}" if comment else "") + "\n"
-                done = True
-                break
-        if not done:
-            text = "".join(lines)
-            if f"[{section}]" in text:
-                text = text.replace(f"[{section}]\n", f"[{section}]\n{key} = {value}\n", 1)
-            else:
-                text += f"\n[{section}]\n{key} = {value}\n"
-            ALACRITTY.write_text(text)
-            return
-        ALACRITTY.write_text("".join(lines))   # alacritty reloads it on its own
+    CURSOR_SHAPES = [("block", "Block  █"), ("beam", "Beam  ▏"), ("underline", "Underline  ▁")]
+    SCROLLBACK = [(1000, "1 000 lines"), (5000, "5 000 lines"), (10000, "10 000 lines"),
+                  (50000, "50 000 lines"), (100000, "100 000 lines")]
+    TERM_NOTES = {"alacritty": "Open windows change right away",
+                  "kitty": "Open windows change right away",
+                  "ghostty": "Open windows change right away",
+                  "foot": "New windows get the changes",
+                  "konsole": "New windows get the changes (profile “Hotaru”)"}
 
     def page_terminal(self):
         page = Adw.PreferencesPage()
-        g = Adw.PreferencesGroup(title="Alacritty",
-                                 description="Open terminals update immediately.")
-        size = Adw.SpinRow.new_with_range(6, 28, 0.5)
-        size.set_title("Font size")
-        size.set_digits(1)
-        size.set_value(float(self.alacritty_get("font", "size", 11)))
-        size.connect("notify::value", lambda w, _: None if self._loading else
-                     self.alacritty_set("font", "size", round(w.get_value(), 1)))
-        g.add(size)
-        op = Adw.SpinRow.new_with_range(0.3, 1.0, 0.05)
-        op.set_title("Background opacity")
-        op.set_subtitle("Lower lets the glass blur show through")
-        op.set_digits(2)
-        op.set_value(float(self.alacritty_get("window", "opacity", 1.0)))
-        op.connect("notify::value", lambda w, _: None if self._loading else
-                   self.alacritty_set("window", "opacity", round(w.get_value(), 2)))
-        g.add(op)
-        pad = self.alacritty_get("window", "padding", {"x": 10, "y": 10})
-        pr = Adw.SpinRow.new_with_range(0, 40, 1)
-        pr.set_title("Padding")
-        pr.set_value(float(pad.get("x", 10)))
+        self.term = TERM.settings()
+        self._term_src = None
+        have = TERM.installed()
 
-        def on_pad(w, _):
-            if not self._loading:
-                n = int(w.get_value())
-                self.alacritty_set("window", "padding", "{ x = %d, y = %d }" % (n, max(0, n - 2)))
-        pr.connect("notify::value", on_pad)
-        g.add(pr)
+        # ── preview ──
+        g = Adw.PreferencesGroup(title="Preview")
+        self.term_preview = self.terminal_preview()
+        g.add(Gtk.Frame(child=self.term_preview, css_classes=["term-frame"], margin_bottom=6))
+        page.add(g)
+        if not self.vte:
+            g = Adw.PreferencesGroup()
+            row = Adw.ActionRow(title="Put a real terminal here",
+                                subtitle="Install vte4 (about 2 MB) and this preview becomes a live, "
+                                         "working shell with your settings")
+            b = Gtk.Button(label="Install", valign=Gtk.Align.CENTER, css_classes=["pill"])
+            b.connect("clicked", lambda *_: self.install_vte())
+            row.add_suffix(b)
+            g.add(row)
+            page.add(g)
+
+        # ── which terminal ──
+        g = Adw.PreferencesGroup(title="Terminals",
+                                 description="Everything below is written into every terminal you have "
+                                             "installed, so they all look the same.")
+        if have:
+            names = [TERM.TERMINALS[t][0] for t in have]
+            d = Adw.ComboRow(title="Default terminal",
+                             subtitle="SUPER + Enter, the dropdown terminal and Hotaru's own windows",
+                             model=Gtk.StringList.new(names))
+            d.set_selected(have.index(self.term["default"]) if self.term["default"] in have else 0)
+            d.connect("notify::selected", lambda w, _: self.term_set("default", have[w.get_selected()]))
+            g.add(d)
+            for t in have:
+                r = Adw.ActionRow(title=TERM.TERMINALS[t][0], subtitle=self.TERM_NOTES.get(t, ""))
+                r.add_prefix(Gtk.Image(icon_name="utilities-terminal-symbolic"))
+                ob = Gtk.Button(label="Open", valign=Gtk.Align.CENTER, css_classes=["flat"])
+                ob.connect("clicked", lambda _b, t=t: subprocess.Popen(
+                    TERM.command(t), start_new_session=True, cwd=str(HOME),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                r.add_suffix(ob)
+                g.add(r)
+        else:
+            g.add(Adw.ActionRow(title="No terminal installed",
+                                subtitle="sudo pacman -S alacritty (or kitty, foot, ghostty)"))
+        page.add(g)
+
+        # ── font ──
+        g = Adw.PreferencesGroup(title="Font")
+        fams = sorted({f.get_name() for f in PangoCairo.FontMap.get_default().list_families()
+                       if f.is_monospace()}, key=str.lower)
+        fams = ["monospace"] + [f for f in fams if f != "monospace"]
+        if self.term["font"] not in fams:
+            fams.insert(1, self.term["font"])
+        fr = Adw.ComboRow(title="Font", subtitle="Monospace fonts on this system",
+                          model=Gtk.StringList.new(["System monospace" if f == "monospace" else f
+                                                    for f in fams]),
+                          enable_search=True)
+        fr.set_selected(fams.index(self.term["font"]))
+        fr.connect("notify::selected", lambda w, _: self.term_set("font", fams[w.get_selected()]))
+        g.add(fr)
+        size = Adw.SpinRow.new_with_range(6, 28, 0.5)
+        size.set_title("Size")
+        size.set_digits(1)
+        size.set_value(float(self.term["size"]))
+        size.connect("notify::value", lambda w, _: self.term_set("size", round(w.get_value(), 1)))
+        g.add(size)
+        g.add(self.term_combo("weight", "Weight", [("regular", "Regular"), ("bold", "Bold")]))
+        page.add(g)
+
+        # ── window ──
+        g = Adw.PreferencesGroup(title="Window")
+        op = Adw.ActionRow(title="Background opacity", subtitle="Lower lets the glass blur show through")
+        sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.2, 1.0, 0.05)
+        sc.set_value(float(self.term["opacity"]))
+        sc.set_size_request(240, -1)
+        sc.set_valign(Gtk.Align.CENTER)
+        sc.set_draw_value(True)
+        sc.set_format_value_func(lambda _s, v: f"{round(v * 100)} %")
+        sc.connect("value-changed", lambda w: self.term_set("opacity", round(w.get_value(), 2)))
+        op.add_suffix(sc)
+        g.add(op)
+        pad = Adw.SpinRow.new_with_range(0, 40, 1)
+        pad.set_title("Padding")
+        pad.set_subtitle("Space between the text and the window edge")
+        pad.set_value(float(self.term["padding"]))
+        pad.connect("notify::value", lambda w, _: self.term_set("padding", int(w.get_value())))
+        g.add(pad)
+        pal = Adw.SwitchRow(title="Hotaru colours",
+                            subtitle="Terminal colours follow your palette (Appearance page)")
+        pal.set_active(bool(self.term["palette"]))
+        pal.connect("notify::active", lambda w, _: self.term_set("palette", w.get_active()))
+        g.add(pal)
+        page.add(g)
+
+        # ── cursor & scrolling ──
+        g = Adw.PreferencesGroup(title="Cursor and scrolling")
+        g.add(self.term_combo("cursor", "Cursor shape", self.CURSOR_SHAPES))
+        bl = Adw.SwitchRow(title="Blinking cursor")
+        bl.set_active(bool(self.term["blink"]))
+        bl.connect("notify::active", lambda w, _: self.term_set("blink", w.get_active()))
+        g.add(bl)
+        sb = self.SCROLLBACK
+        cur = min(range(len(sb)), key=lambda i: abs(sb[i][0] - int(self.term["scrollback"])))
+        r = Adw.ComboRow(title="Scrollback", subtitle="How far back you can scroll",
+                         model=Gtk.StringList.new([t for _, t in sb]))
+        r.set_selected(cur)
+        r.connect("notify::selected", lambda w, _: self.term_set("scrollback", sb[w.get_selected()][0]))
+        g.add(r)
         page.add(g)
         return page
+
+    def term_combo(self, key, title, options):
+        r = Adw.ComboRow(title=title, model=Gtk.StringList.new([t for _, t in options]))
+        r.set_selected(next((i for i, (v, _) in enumerate(options) if v == self.term[key]), 0))
+        r.connect("notify::selected", lambda w, _: self.term_set(key, options[w.get_selected()][0]))
+        return r
+
+    def term_set(self, key, value):
+        if self._loading or self.term.get(key) == value:
+            return
+        self.term[key] = value
+        self.term_preview_update()
+        if self._term_src:
+            GLib.source_remove(self._term_src)
+
+        def flush():
+            self._term_src = None
+            self.desk["terminal"] = dict(self.term)
+            DESKTOP.parent.mkdir(parents=True, exist_ok=True)
+            DESKTOP.write_text(json.dumps(self.desk, indent=2) + "\n")
+            for err in TERM.apply(self.term):
+                self.toast(err[:120])
+            return False
+        self._term_src = GLib.timeout_add(400, flush)
+
+    def term_colors(self):
+        """(bg, fg, cursor, [16 colours]) as hex, for the preview."""
+        pal = TERM.palette() if self.term["palette"] else None
+        if pal:
+            return pal["bg"], pal["fg"], pal["cursor"], pal["colors"]
+        return ("1d1f21", "c5c8c6", "c5c8c6",
+                ["282a2e", "a54242", "8c9440", "de935f", "5f819d", "85678f", "5e8d87", "707880",
+                 "373b41", "cc6666", "b5bd68", "f0c674", "81a2be", "b294bb", "8abeb7", "c5c8c6"])
+
+    # preview: a real terminal (VTE) when installed, else a drawn one
+    def terminal_preview(self):
+        self.vte = None
+        try:
+            gi.require_version("Vte", "3.91")
+            from gi.repository import Vte
+            self.vte = Vte
+        except (ValueError, ImportError):
+            pass
+        if self.vte:
+            vt = self.vte.Terminal(css_classes=["hotaru-vte"], hexpand=True)
+            vt.set_size_request(-1, 330)
+            self._vte_css = Gtk.CssProvider()
+            Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self._vte_css,
+                                                      Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+            import pwd
+            shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/bash"
+
+            def spawn(*_):
+                vt.spawn_async(self.vte.PtyFlags.DEFAULT, str(HOME), [shell], None,
+                               GLib.SpawnFlags.DEFAULT, None, None, -1, None, None, None)
+            vt.connect("child-exited", lambda *_: GLib.timeout_add(300, lambda: spawn() or False))
+            spawn()
+            self._vte = vt
+            self.term_preview_update()
+            return vt
+        self._vte = None
+        da = Gtk.DrawingArea(content_height=330, hexpand=True)
+        da.set_draw_func(self.term_draw)
+        self._blink_on = True
+
+        def blink():
+            if not da.get_mapped() or not self.term.get("blink"):
+                self._blink_on = True
+                return True
+            self._blink_on = not self._blink_on
+            da.queue_draw()
+            return True
+        if getattr(self, "_blink_src", None):
+            GLib.source_remove(self._blink_src)
+        self._blink_src = GLib.timeout_add(530, blink)
+        self._term_da = da
+        return da
+
+    def term_preview_update(self):
+        if self._vte:
+            vt, st = self._vte, self.term
+            weight = " Bold" if st["weight"] == "bold" else ""
+            fam = "Monospace" if st["font"] == "monospace" else st["font"]
+            vt.set_font(Pango.FontDescription.from_string(f"{fam}{weight} {st['size']}"))
+            bg, fg, cur, cols = self.term_colors()
+
+            def rgba(h, a=1.0):
+                c = Gdk.RGBA()
+                c.parse(f"#{h}")
+                c.alpha = a
+                return c
+            vt.set_colors(rgba(fg), rgba(bg, float(st["opacity"])), [rgba(c) for c in cols])
+            vt.set_color_cursor(rgba(cur))
+            vt.set_cursor_shape({"block": self.vte.CursorShape.BLOCK, "beam": self.vte.CursorShape.IBEAM,
+                                 "underline": self.vte.CursorShape.UNDERLINE}[st["cursor"]])
+            vt.set_cursor_blink_mode(self.vte.CursorBlinkMode.ON if st["blink"]
+                                     else self.vte.CursorBlinkMode.OFF)
+            vt.set_scrollback_lines(int(st["scrollback"]))
+            p = int(st["padding"])
+            self._vte_css.load_from_string(f".hotaru-vte {{ padding: {max(0, p - 2)}px {p}px; }}")
+        elif getattr(self, "_term_da", None):
+            self._term_da.queue_draw()
+
+    def _wall_pixbuf(self, w, h):
+        key = (w, h)
+        if getattr(self, "_wall_cache", (None,))[0] == key:
+            return self._wall_cache[1]
+        pb = None
+        try:
+            path = WALL_STATE.read_text().strip()
+            src = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, w * 2, -1, True)
+            s = max(w / src.get_width(), h / src.get_height())
+            src = src.scale_simple(max(w, round(src.get_width() * s)), max(h, round(src.get_height() * s)),
+                                   GdkPixbuf.InterpType.BILINEAR)
+            pb = src.new_subpixbuf((src.get_width() - w) // 2, (src.get_height() - h) // 2, w, h)
+        except (OSError, GLib.Error, ValueError):
+            pass
+        self._wall_cache = (key, pb)
+        return pb
+
+    def term_draw(self, _area, cr, width, height):
+        import math
+        st = self.term
+        bg, fg, cur, cols = self.term_colors()
+
+        def rgb(h):
+            return int(h[0:2], 16) / 255, int(h[2:4], 16) / 255, int(h[4:6], 16) / 255
+
+        r = 14
+        cr.new_sub_path()
+        cr.arc(width - r, r, r, -math.pi / 2, 0)
+        cr.arc(width - r, height - r, r, 0, math.pi / 2)
+        cr.arc(r, height - r, r, math.pi / 2, math.pi)
+        cr.arc(r, r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+        cr.clip()
+        pb = self._wall_pixbuf(width, height)
+        if pb:
+            import warnings
+            with warnings.catch_warnings():         # still the simplest way inside a cairo draw
+                warnings.simplefilter("ignore", DeprecationWarning)
+                Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+            cr.paint()
+            cr.set_source_rgba(0, 0, 0, 0.25)       # stands in for the glass blur
+            cr.paint()
+        cr.set_source_rgba(*rgb(bg), float(st["opacity"]))
+        cr.paint()
+
+        fam = "Monospace" if st["font"] == "monospace" else st["font"]
+        font = Pango.FontDescription.from_string(f"{fam} {st['size']}")
+        if st["weight"] == "bold":
+            font.set_weight(Pango.Weight.BOLD)
+        C = lambda i: cols[i]      # noqa: E731
+        lines = [
+            [("~/Projects/hotaru", C(12)), (" on ", fg + "99"), (" main", C(13)), (" ✓", C(10))],
+            [("❯ ", C(10)), ("ls", fg)],
+            [("Documents  ", C(12)), ("Music  ", C(12)), ("notes.md  ", fg), ("build.sh  ", C(10)),
+             ("photo.png", C(13))],
+            [("❯ ", C(10)), ("git log --oneline -2", fg)],
+            [("8aecb9a ", C(11)), ("Settings: display control panel", fg)],
+            [("3166cba ", C(11)), ("Fresh screenshots for the README", fg)],
+            [("", fg)],
+            [("███" if i < 8 else "", C(i)) for i in range(8)],
+            [("███", C(8 + i)) for i in range(8)],
+            [("", fg)],
+            [("~/Projects/hotaru", C(12)), (" on ", fg + "99"), (" main", C(13))],
+            [("❯ ", C(10))],
+        ]
+        layout = PangoCairo.create_layout(cr)
+        layout.set_font_description(font)
+        layout.set_text("M", -1)
+        cw, ch = layout.get_pixel_size()
+        p = int(st["padding"])
+        x0, y = p, max(0, p - 2)
+        for line in lines:
+            x = x0
+            for text, color in line:
+                if not text:
+                    continue
+                layout.set_text(text, -1)
+                hexc = color[:6]
+                alpha = int(color[6:8], 16) / 255 if len(color) == 8 else 1.0
+                cr.set_source_rgba(*rgb(hexc), alpha)
+                cr.move_to(x, y)
+                PangoCairo.show_layout(cr, layout)
+                x += layout.get_pixel_size()[0]
+            last_x = x
+            y += ch
+        # the cursor after the last prompt
+        if self._blink_on or not st["blink"]:
+            cy = y - ch
+            cr.set_source_rgb(*rgb(cur))
+            if st["cursor"] == "block":
+                cr.rectangle(last_x, cy, cw, ch)
+            elif st["cursor"] == "beam":
+                cr.rectangle(last_x, cy + 1, 2, ch - 2)
+            else:
+                cr.rectangle(last_x, cy + ch - 2, cw, 2)
+            cr.fill()
+
+    def install_vte(self):
+        script = ("sudo pacman -S --needed vte4 && echo && echo 'Done: go back to Hotaru Settings.' "
+                  "|| echo 'Nothing was installed.'; printf '\\nPress any key to close'; read -rsn1")
+        proc = subprocess.Popen([str(BIN / "hotaru-terminal"), "open", "--class", "hotaru-update",
+                                 "--title", "Install vte4", "-e", "bash", "-c", script],
+                                start_new_session=True)
+
+        def wait():
+            proc.wait()
+            GLib.idle_add(lambda: self.rebuild("terminal") or False)
+        threading.Thread(target=wait, daemon=True).start()
 
     # ── shortcuts ────────────────────────────────────────────────────────
+    TYPING_KEYS = {"Space", "Return", "Tab", "BackSpace", "Delete", "left", "right", "up", "down",
+                   "Home", "End", "Page_Up", "Page_Down", "Escape"}
+
     def page_shortcuts(self):
         page = Adw.PreferencesPage()
-        g = Adw.PreferencesGroup(title="Keyboard shortcuts",
-                                 description="SUPER is the Windows key. Change them in "
-                                             "~/.config/hypr/ember/binds.lua")
-        try:
-            binds = json.loads(subprocess.run(["hyprctl", "binds", "-j"], capture_output=True,
-                                              text=True, timeout=5).stdout)
-        except Exception:
-            binds = []
-        mods = [(64, "SUPER"), (4, "CTRL"), (8, "ALT"), (1, "SHIFT")]
-        for b in binds:
-            desc = b.get("description")
-            if not desc:
-                continue
-            keys = [n for bit, n in mods if b.get("modmask", 0) & bit] + [b.get("key", "")]
-            row = Adw.ActionRow(title=GLib.markup_escape_text(desc))
-            row.add_suffix(Gtk.Label(label=" + ".join(keys), css_classes=["kbd"],
-                                     valign=Gtk.Align.CENTER))
-            g.add(row)
+        self.sc_binds = KEYS.load_binds()
+        keys = self.desk.get("keys", {})
+
+        g = Adw.PreferencesGroup(description="Click a shortcut to change it. SUPER is the Windows key.")
+        top = Gtk.Box(spacing=8)
+        search = Gtk.SearchEntry(placeholder_text="Search shortcuts", hexpand=True)
+        search.set_text(getattr(self, "sc_query", ""))
+        top.append(search)
+        sheet = Gtk.Button(label="Show all  (SUPER + H)", css_classes=["pill"])
+        sheet.connect("clicked", lambda *_: subprocess.Popen(
+            [str(BIN / "hotaru-keys")], start_new_session=True))
+        top.append(sheet)
+        g.add(top)
         page.add(g)
+
+        groups, rows = {}, []
+        for cat in KEYS.CATEGORIES:
+            grp = Adw.PreferencesGroup(title=GLib.markup_escape_text(cat))
+            if cat == "Your shortcuts":
+                grp.set_description("Run any command with a shortcut of your own.")
+                add = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER,
+                                 css_classes=["flat"], tooltip_text="Add a shortcut")
+                add.connect("clicked", lambda *_: self.custom_dialog())
+                grp.set_header_suffix(add)
+            groups[cat] = grp
+        fams = {}
+        for b in self.sc_binds:
+            if b["family"]:
+                k = (b["family"], tuple(b["mods"]))
+                fams.setdefault(k, []).append(b)
+                if len(fams[k]) > 1:
+                    continue
+                row = Adw.ActionRow(title=b["family"], subtitle="Fixed: change it in "
+                                    "~/.config/hypr/ember/binds.lua")
+                row.add_suffix(self.kbd_box(b["mods"] + ["1…0" if b["key"].isdigit() else "← → ↑ ↓"]))
+            else:
+                row = self.shortcut_row(b)
+            groups[b["cat"]].add(row)
+            rows.append((row, b))
+        empty = Adw.ActionRow(title="None yet", subtitle="Add one with +")
+        if not any(b["custom"] for b in self.sc_binds):
+            groups["Your shortcuts"].add(empty)
+        for cat in KEYS.CATEGORIES:
+            page.add(groups[cat])
+
+        def on_search(*_):
+            q = search.get_text().strip().lower()
+            self.sc_query = search.get_text()
+            seen = set()
+            for row, b in rows:
+                text = (b["desc"] + " " + (b["family"] or "") + " " + " ".join(b["mods"]) + " "
+                        + b["key"] + " " + b["cat"]).lower()
+                vis = not q or all(w in text for w in q.split())
+                row.set_visible(vis)
+                if vis:
+                    seen.add(b["cat"])
+            empty.set_visible(not q)
+            for cat, grp in groups.items():
+                grp.set_visible(not q or cat in seen)
+        search.connect("search-changed", on_search)
+        on_search()
+
+        if keys.get("remap") or keys.get("custom"):
+            b = Gtk.Button(label="Reset all shortcuts", halign=Gtk.Align.CENTER, css_classes=["pill"])
+
+            def reset(*_):
+                dlg = Adw.AlertDialog(heading="Reset all shortcuts?",
+                                      body="Changed shortcuts go back to Hotaru's defaults and your "
+                                           "own shortcuts are removed.")
+                dlg.add_response("cancel", "Cancel")
+                dlg.add_response("reset", "Reset")
+                dlg.set_response_appearance("reset", Adw.ResponseAppearance.DESTRUCTIVE)
+                dlg.connect("response", lambda _d, r: r == "reset" and (
+                    self.desk.pop("keys", None), self.keys_commit("Shortcuts reset")))
+                dlg.present(self)
+            b.connect("clicked", reset)
+            gb = Adw.PreferencesGroup()
+            gb.add(b)
+            page.add(gb)
         return page
+
+    @staticmethod
+    def kbd_box(combo, off=False):
+        box = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+        for i, k in enumerate(combo):
+            if i:
+                box.append(Gtk.Label(label="+", css_classes=["dim-label"]))
+            box.append(Gtk.Label(label=k if k in KEYS.ORDER else KEYS.pretty_key(k),
+                                 css_classes=["kbd"] + (["kbd-off"] if off else [])))
+        return box
+
+    def shortcut_row(self, b):
+        row = Adw.ActionRow(title=GLib.markup_escape_text(b["desc"]), activatable=True)
+        changed = b["off"] or (not b["custom"] and b["orig"] != b["id"])
+        if b["off"]:
+            row.set_subtitle("Off  ·  normally " + self.pretty_combo(b["orig"]))
+        elif changed:
+            row.set_subtitle("Changed  ·  normally " + self.pretty_combo(b["orig"]))
+        elif b["custom"]:
+            cmd = next((c["cmd"] for c in self.desk.get("keys", {}).get("custom", [])
+                        if c["keys"] == b["id"]), "")
+            row.set_subtitle(GLib.markup_escape_text(cmd))
+        row.add_suffix(self.kbd_box(b["mods"] + [b["key"]], off=b["off"]))
+        if changed:
+            u = Gtk.Button(icon_name="edit-undo-symbolic", valign=Gtk.Align.CENTER,
+                           css_classes=["flat"], tooltip_text="Back to " + self.pretty_combo(b["orig"]))
+            u.connect("clicked", lambda *_: self.set_shortcut(b, b["orig"]))
+            row.add_suffix(u)
+        if b["custom"]:
+            d = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
+                           css_classes=["flat"], tooltip_text="Remove")
+            d.connect("clicked", lambda *_: self.remove_custom(b["id"]))
+            row.add_suffix(d)
+            row.connect("activated", lambda *_: self.custom_dialog(b))
+        else:
+            row.add_suffix(Gtk.Image(icon_name="document-edit-symbolic", css_classes=["dim-label"]))
+            row.connect("activated", lambda *_: self.capture(
+                b["desc"], b, lambda new, other: self.set_shortcut(b, new, other)))
+        return row
+
+    @staticmethod
+    def pretty_combo(cid):
+        mods, key = KEYS.split_id(cid or "")
+        return " + ".join(mods + [KEYS.pretty_key(key)])
+
+    def capture(self, title, b, on_done):
+        """Ask for a new key combination. on_done(new_id or None for off, conflicting bind)."""
+        dlg = Adw.Dialog(title="New shortcut", content_width=460)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_start=24,
+                      margin_end=24, margin_bottom=24, margin_top=6)
+        box.append(Gtk.Label(label=title, css_classes=["title-3"], wrap=True))
+        box.append(Gtk.Label(label="Press the keys you want to use", css_classes=["dim-label"]))
+        live = Gtk.Box(halign=Gtk.Align.CENTER, css_classes=["capture-keys"], height_request=40)
+        box.append(live)
+        msg = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, css_classes=["warning"])
+        msg.set_visible(False)
+        box.append(msg)
+        anyway = Gtk.Button(css_classes=["pill"], halign=Gtk.Align.CENTER)
+        anyway.set_visible(False)
+        box.append(anyway)
+        hint = "Esc cancels" + ("  ·  Backspace turns it off" if b and not b.get("custom") and b.get("id") else "")
+        box.append(Gtk.Label(label=hint, css_classes=["dim-label", "caption"]))
+        tv.set_content(box)
+        dlg.set_child(tv)
+        state = {"pending": None}
+
+        def show(combo):
+            while (c := live.get_first_child()):
+                live.remove(c)
+            live.append(self.kbd_box(combo) if combo else Gtk.Label(label="…", css_classes=["dim-label"]))
+        show([])
+
+        # Hyprland must not act on the keys while we record them
+        sh("hyprctl", "dispatch", 'hl.dsp.submap("hotaru-capture")')
+        dog = subprocess.Popen(["sh", "-c", "sleep 30; hyprctl dispatch 'hl.dsp.submap(\"reset\")'"],
+                               start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        timer = GLib.timeout_add_seconds(28, lambda: dlg.close() or False)
+
+        def closed(*_):
+            GLib.source_remove(timer)
+            sh("hyprctl", "dispatch", 'hl.dsp.submap("reset")')
+            dog.kill()
+        dlg.connect("closed", closed)
+
+        def finish(new, other=None):
+            dlg.close()
+            on_done(new, other)
+
+        def mods_of(st):
+            M = Gdk.ModifierType
+            return [n for mask, n in ((M.SUPER_MASK, "SUPER"), (M.CONTROL_MASK, "CTRL"),
+                                      (M.ALT_MASK, "ALT"), (M.SHIFT_MASK, "SHIFT")) if st & mask]
+
+        def on_key(ctl, keyval, keycode, st):
+            name = Gdk.keyval_name(keyval) or ""
+            mods = mods_of(st)
+            if name.startswith(("Super", "Shift", "Control", "Alt", "Meta", "ISO_Level", "Hyper")):
+                extra = {"Super": "SUPER", "Shift": "SHIFT", "Control": "CTRL", "Alt": "ALT",
+                         "Meta": "ALT"}.get(name.split("_")[0])
+                held = mods + ([extra] if extra and extra not in mods else [])
+                show([m for m in KEYS.ORDER if m in held] + ["…"])
+                return True
+            if not mods and name == "Escape":
+                dlg.close()
+                return True
+            if not mods and name == "BackSpace" and b and not b.get("custom") and b.get("id"):
+                finish(None)
+                return True
+            ok, base, *_ = Gdk.Display.get_default().translate_key(keycode, 0, ctl.get_group())
+            key = Gdk.keyval_name(base) if ok else name
+            if not key or key.startswith("dead_"):
+                key = f"code:{keycode}"
+            elif len(key) == 1:
+                key = key.upper()
+            else:
+                key = {"space": "Space", "Left": "left", "Right": "right", "Up": "up",
+                       "Down": "down"}.get(key, key)
+            combo = [m for m in KEYS.ORDER if m in mods] + [key]
+            show(combo)
+            anyway.set_visible(False)
+            if (not mods or mods == ["SHIFT"]) and (len(key) == 1 or key in self.TYPING_KEYS):
+                msg.set_label("Add SUPER, CTRL or ALT, so the shortcut doesn't get in the way of typing.")
+                msg.set_visible(True)
+                return True
+            new = KEYS.bind_id(mods, key)
+            other = next((x for x in self.sc_binds if x["id"] and x["id"].lower() == new.lower()
+                          and x is not b and not x["off"]), None)
+            if b and b.get("id") and new.lower() == b["id"].lower():
+                dlg.close()
+                return True
+            if other:
+                if other["family"]:
+                    msg.set_label(f"{self.pretty_combo(new)} is part of “{other['family']}” and can't be reused.")
+                    msg.set_visible(True)
+                    return True
+                msg.set_label(f"{self.pretty_combo(new)} is already used for “{other['desc']}”.")
+                msg.set_visible(True)
+                anyway.set_label(f"Use it here, turn “{other['desc']}” off")
+                anyway.set_visible(True)
+                state["pending"] = (new, other)
+                return True
+            msg.set_visible(False)
+            GLib.timeout_add(250, lambda: finish(new) or False)    # let them see what they pressed
+            return True
+
+        anyway.connect("clicked", lambda *_: state["pending"] and finish(*state["pending"]))
+        kc = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        kc.connect("key-pressed", on_key)
+        dlg.add_controller(kc)
+        dlg.present(self)
+
+    def set_shortcut(self, b, new, other=None):
+        keys = self.desk.setdefault("keys", {})
+        remap = keys.setdefault("remap", {})
+        keys.setdefault("custom", [])
+
+        def assign(x, combo):
+            if x["custom"]:
+                if combo is None:
+                    keys["custom"] = [c for c in keys["custom"] if c["keys"] != x["id"]]
+                else:
+                    for c in keys["custom"]:
+                        if c["keys"] == x["id"]:
+                            c["keys"] = combo
+            elif combo == x["orig"]:
+                remap.pop(x["orig"], None)
+            else:
+                remap[x["orig"]] = {"keys": combo, "desc": x["desc"]}
+        if other:
+            assign(other, None)
+        assign(b, new)
+        msg = (f"“{b['desc']}” is off" if new is None else
+               f"“{b['desc']}”: {self.pretty_combo(new)}")
+        self.keys_commit(msg)
+
+    def remove_custom(self, cid):
+        keys = self.desk.setdefault("keys", {})
+        keys["custom"] = [c for c in keys.get("custom", []) if c["keys"] != cid]
+        self.keys_commit("Shortcut removed")
+
+    def custom_dialog(self, b=None):
+        """Add (or change) a shortcut that runs a command."""
+        entry = next((c for c in self.desk.get("keys", {}).get("custom", []) if b and c["keys"] == b["id"]),
+                     None)
+        dlg = Adw.Dialog(title="Change shortcut" if entry else "New shortcut", content_width=480)
+        tv = Adw.ToolbarView()
+        hb = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
+        cancel = Gtk.Button(label="Cancel")
+        save = Gtk.Button(label="Save", css_classes=["suggested-action"])
+        hb.pack_start(cancel)
+        hb.pack_end(save)
+        tv.add_top_bar(hb)
+        grp = Adw.PreferencesGroup(margin_start=18, margin_end=18, margin_bottom=18, margin_top=6)
+        name = Adw.EntryRow(title="Name")
+        cmd = Adw.EntryRow(title="Command")
+        name.set_text(entry["desc"] if entry else "")
+        cmd.set_text(entry["cmd"] if entry else "")
+        combo = {"id": entry["keys"] if entry else None}
+        keyrow = Adw.ActionRow(title="Keys", activatable=True)
+        holder = Gtk.Box(valign=Gtk.Align.CENTER)
+        keyrow.add_suffix(holder)
+        choose = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER, css_classes=["flat"])
+        keyrow.add_suffix(choose)
+        for r in (name, cmd, keyrow):
+            grp.add(r)
+        hint = Gtk.Label(label="Examples: firefox --private-window  ·  hyprctl dispatch "
+                               "'hl.dsp.window.pin()'  ·  ~/bin/my-script.sh",
+                         css_classes=["dim-label", "caption"], wrap=True, xalign=0, margin_top=10)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(grp)
+        hint.set_margin_start(18)
+        hint.set_margin_end(18)
+        hint.set_margin_bottom(18)
+        box.append(hint)
+        tv.set_content(box)
+        dlg.set_child(tv)
+
+        def refresh(*_):
+            while (c := holder.get_first_child()):
+                holder.remove(c)
+            if combo["id"]:
+                mods, key = KEYS.split_id(combo["id"])
+                holder.append(self.kbd_box(mods + [key]))
+            else:
+                holder.append(Gtk.Label(label="not set", css_classes=["dim-label"]))
+            save.set_sensitive(bool(name.get_text().strip() and cmd.get_text().strip() and combo["id"]))
+        refresh()
+        name.connect("changed", refresh)
+        cmd.connect("changed", refresh)
+        pending = {"other": None}
+
+        def pick(*_):
+            fake = {"id": combo["id"], "custom": True, "desc": name.get_text() or "New shortcut"}
+
+            def got(new, other):
+                combo["id"], pending["other"] = new, other
+                refresh()
+            self.capture(name.get_text() or "New shortcut", fake if entry else None, got)
+        choose.connect("clicked", pick)
+        keyrow.connect("activated", pick)
+        cancel.connect("clicked", lambda *_: dlg.close())
+
+        def do_save(*_):
+            keys = self.desk.setdefault("keys", {})
+            lst = [c for c in keys.get("custom", []) if not (entry and c is entry)]
+            if pending["other"]:
+                o = pending["other"]
+                if o["custom"]:
+                    lst = [c for c in lst if c["keys"] != o["id"]]
+                else:
+                    keys.setdefault("remap", {})[o["orig"]] = {"keys": None, "desc": o["desc"]}
+            lst.append({"keys": combo["id"], "cmd": cmd.get_text().strip(), "desc": name.get_text().strip()})
+            keys["custom"] = lst
+            dlg.close()
+            self.keys_commit(f"“{name.get_text().strip()}”: {self.pretty_combo(combo['id'])}")
+        save.connect("clicked", do_save)
+        dlg.present(self)
+
+    def keys_commit(self, message):
+        keys = self.desk.get("keys", {})
+        if keys is not None and not keys.get("remap") and not keys.get("custom"):
+            self.desk.pop("keys", None)
+        DESKTOP.parent.mkdir(parents=True, exist_ok=True)
+        DESKTOP.write_text(json.dumps(self.desk, indent=2) + "\n")
+        write_keys_lua(self.desk)
+        sh("hyprctl", "reload")
+        self.toast(message)
+        GLib.timeout_add(700, lambda: self.rebuild("shortcuts") or False)
 
     # ── about ────────────────────────────────────────────────────────────
     def page_about(self):

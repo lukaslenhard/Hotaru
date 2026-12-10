@@ -196,8 +196,8 @@ def update_status():
 def run_in_terminal(cmd, title, on_exit=None):
     """Run a shell command in a floating terminal; call on_exit() when it closes."""
     script = (f"{cmd}\nprintf '\\n\\033[2mPress any key to close\\033[0m'; read -rsn1")
-    proc = subprocess.Popen(["alacritty", "--class", TERM_CLASS, "--title", title,
-                             "-e", "bash", "-c", script])
+    proc = subprocess.Popen([str(BIN / "hotaru-terminal"), "open", "--class", TERM_CLASS,
+                             "--title", title, "-e", "bash", "-c", script])
     if on_exit:
         def wait():
             proc.wait()
@@ -318,7 +318,7 @@ class HelloWindow(Adw.ApplicationWindow):
             ("applications-graphics-symbolic", "Settings", [SETTINGS_BIN]),
             ("emblem-synchronizing-symbolic", "Update", [str(BIN / "hotaru-update")]),
             ("system-search-symbolic", "Launcher", [str(BIN / "hotaru-launcher")]),
-            ("utilities-terminal-symbolic", "Terminal", ["alacritty"]),
+            ("utilities-terminal-symbolic", "Terminal", [str(BIN / "hotaru-terminal"), "open"]),
             ("folder-symbolic", "Files", ["nautilus", "--new-window"]),
         ]
         for icon, label, argv in actions:

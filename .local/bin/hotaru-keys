@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""hotaru-keys 蛍: every keyboard shortcut on one screen, sorted into groups.
+
+    hotaru-keys          show it (again: hide it); Esc, a click or any key closes it
+
+Hotaru Settings > Shortcuts uses load_binds() from here to list and edit them.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+DESKTOP = Path.home() / ".config" / "hotaru" / "desktop.json"
+PALETTE = Path.home() / ".cache" / "hotaru" / "palette.json"
+
+MODS = [(64, "SUPER"), (4, "CTRL"), (8, "ALT"), (1, "SHIFT")]
+ORDER = [n for _, n in MODS]
+
+CATEGORIES = ["Your shortcuts", "Apps", "Windows", "Workspaces", "Screenshots & recording", "System"]
+RULES = [
+    ("Screenshots & recording", r"^(Screenshot|Record|Region to clipboard)"),
+    ("Workspaces", r"workspace|scratchpad"),
+    ("Windows", r"window|^(Fullscreen|Toggle floating|Pseudo-tile|Toggle split|Focus )"),
+    ("System", r"^(Lock|Power|Notification|Toggle bar|Random wallpaper|Pick wallpaper|Show all shortcuts|"
+               r"Show keybinds|Quit Hyprland|Next blur|Previous blur|Hotaru Settings)"),
+    ("Apps", r"."),
+]
+# rows that are one shortcut per number / direction are shown (and edited) as one family
+FAMILIES = [
+    (re.compile(r"^Workspace (\d+)$"), "Go to workspace 1–10"),
+    (re.compile(r"^Move to workspace (\d+)$"), "Move window to workspace 1–10"),
+    (re.compile(r"^Focus (left|right|up|down)$"), "Focus window in a direction"),
+    (re.compile(r"^Move window (left|right|up|down)$"), "Move window in a direction"),
+]
+PRETTY = {"left": "←", "right": "→", "up": "↑", "down": "↓", "Return": "Enter", "code:49": "^",
+          "Print": "Print", "Space": "Space", "mouse_down": "Scroll ↓", "mouse_up": "Scroll ↑",
+          "mouse:272": "Left drag", "mouse:273": "Right drag",
+          "XF86PowerOff": "Power button"}
+EXTRA = [  # things that are not keyboard binds but belong on the sheet
+    ("Windows", "Move a window", ["SUPER", "Left drag"]),
+    ("Windows", "Resize a window", ["SUPER", "Right drag"]),
+    ("Workspaces", "Next / previous workspace", ["SUPER", "Scroll"]),
+    ("System", "Volume, brightness, media", ["Media keys"]),
+]
+
+
+def bind_id(mods, key):
+    """Canonical spelling: SUPER + CTRL + ALT + SHIFT + key (binds.lua uses the same)."""
+    return " + ".join([m for m in ORDER if m in mods] + [key])
+
+
+def split_id(combo):
+    parts = [p.strip() for p in combo.split("+")]
+    mods = [p.upper() for p in parts if p.upper() in ORDER]
+    key = next((p for p in parts if p.upper() not in ORDER), "")
+    return mods, key
+
+
+def pretty_key(key):
+    if key.startswith("code:") and key not in PRETTY:
+        return key
+    return PRETTY.get(key, key.upper() if len(key) == 1 else key)
+
+
+def category(desc):
+    for cat, rx in RULES:
+        if re.search(rx, desc, re.I):
+            return cat
+    return "Apps"
+
+
+def read_desk():
+    try:
+        return json.loads(DESKTOP.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def load_binds():
+    """Shortcuts with a description, as Hyprland has them now, plus the ones turned off.
+
+    Each: {id, orig, mods, key, desc, cat, custom, off, family}
+      id    = what it is bound to now; orig = what binds.lua says (the edit key)
+    """
+    try:
+        raw = json.loads(subprocess.run(["hyprctl", "binds", "-j"], capture_output=True,
+                                        text=True, timeout=5).stdout or "[]")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raw = []
+    keys = read_desk().get("keys", {})
+    remap = keys.get("remap", {})
+    back = {v["keys"]: o for o, v in remap.items() if v.get("keys")}
+    custom = {c["keys"] for c in keys.get("custom", [])}
+    out = []
+    for b in raw:
+        desc = b.get("description") or ""
+        if not desc or b.get("submap"):
+            continue
+        mods = [n for bit, n in MODS if b.get("modmask", 0) & bit]
+        key = f"code:{b['keycode']}" if b.get("keycode") else b.get("key", "")
+        cid = bind_id(mods, key)
+        fam = next((label for rx, label in FAMILIES if rx.match(desc)), None)
+        out.append({"id": cid, "orig": back.get(cid, cid), "mods": mods, "key": key, "desc": desc,
+                    "cat": "Your shortcuts" if cid in custom else category(desc),
+                    "custom": cid in custom, "off": False, "family": fam})
+    for orig, v in remap.items():
+        if not v.get("keys"):
+            mods, key = split_id(orig)
+            out.append({"id": None, "orig": orig, "mods": mods, "key": key, "desc": v.get("desc", orig),
+                        "cat": category(v.get("desc", "")), "custom": False, "off": True, "family": None})
+    return out
+
+
+def grouped(binds, with_extra=False):
+    """{category: [(desc, [combo, ...], [bind, ...])]} with families folded and duplicates joined."""
+    cats = {c: [] for c in CATEGORIES}
+    index = {}
+    fams = {}
+    for b in binds:
+        if b["off"]:
+            continue
+        if b["family"]:
+            k = (b["family"], tuple(b["mods"]))
+            if k not in fams:
+                fams[k] = {"desc": b["family"], "cat": b["cat"], "mods": b["mods"], "keys": [], "binds": []}
+                cats[b["cat"]].append(("family", k))
+            fams[k]["keys"].append(b["key"])
+            fams[k]["binds"].append(b)
+            continue
+        k = (b["cat"], b["desc"])
+        if k in index:
+            index[k][1].append(b["mods"] + [b["key"]])
+            index[k][2].append(b)
+            continue
+        index[k] = [b["desc"], [b["mods"] + [b["key"]]], [b]]
+        cats[b["cat"]].append(("row", k))
+    out = {}
+    for c, items in cats.items():
+        rows = []
+        for kind, k in items:
+            if kind == "row":
+                rows.append(tuple(index[k]))
+            else:
+                f = fams[k]
+                ks = f["keys"]
+                if all(x.isdigit() for x in ks):
+                    keyname = "1…0"
+                else:
+                    keyname = " ".join(pretty_key(x) for x in ("left", "right", "up", "down") if x in ks)
+                rows.append((f["desc"], [f["mods"] + [keyname]], f["binds"]))
+        if with_extra:
+            rows += [(d, [combo], []) for cat, d, combo in EXTRA if cat == c]
+        if rows:
+            out[c] = rows
+    return out
+
+
+# ── the sheet ────────────────────────────────────────────────────────────
+def main():
+    # gtk4-layer-shell must be loaded before libwayland-client
+    ls = "/usr/lib/libgtk4-layer-shell.so"
+    if os.path.exists(ls) and ls not in os.environ.get("LD_PRELOAD", ""):
+        os.environ["LD_PRELOAD"] = f"{ls} {os.environ.get('LD_PRELOAD', '')}".strip()
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    os.environ.setdefault("GDK_WAYLAND_DISABLE", "ext_background_effect_manager_v1")
+
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("Gtk4LayerShell", "1.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk
+    from gi.repository import Gtk4LayerShell as LS
+
+    try:
+        pal = json.loads(PALETTE.read_text())
+    except (OSError, ValueError):
+        pal = {}
+    base, text = pal.get("base", "17110f"), pal.get("text", "f4eedd")
+    acc, surface = pal.get("ember", "e8a85c"), pal.get("surface", "3a302a")
+    css = f"""
+    window.sheet {{ background: alpha(#{base}, 0.74); font-size: {{fs}}px; }}
+    .sheet-title {{ font-size: 2em; font-weight: 800; color: #{text}; }}
+    .sheet-hint {{ font-size: 0.95em; color: alpha(#{text}, 0.6); }}
+    .card {{ background: alpha(#{surface}, 0.55); border-radius: 18px; padding: 16px 18px 12px 18px;
+             border: 1px solid alpha(#{text}, 0.08); }}
+    .cat {{ font-size: 0.95em; font-weight: 800; color: #{acc}; letter-spacing: 1px; margin-bottom: 6px; }}
+    .desc {{ font-size: 1em; color: #{text}; }}
+    .cap {{ font-family: monospace; font-size: 0.85em; font-weight: 700; color: #{text};
+            background: alpha(#{text}, 0.1); border: 1px solid alpha(#{text}, 0.16);
+            border-bottom-width: 2px; border-radius: 7px; padding: 1px 7px; min-width: 14px; }}
+    .cap.mod {{ color: #{acc}; }}
+    .or {{ font-size: 0.8em; color: alpha(#{text}, 0.5); }}
+    .plus {{ font-size: 0.8em; color: alpha(#{text}, 0.4); }}
+    """
+
+    def caps(combo):
+        box = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER)
+        for i, k in enumerate(combo):
+            if i:
+                box.append(Gtk.Label(label="+", css_classes=["plus"]))
+            box.append(Gtk.Label(label=k if k in ORDER else pretty_key(k),
+                                 css_classes=["cap"] + (["mod"] if k in ORDER else [])))
+        return box
+
+    app = Gtk.Application(application_id="dev.hotaru.Keys",
+                          flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+    state = {"win": None}
+
+    def activate(app):
+        if state["win"]:                       # Super+H again: hide
+            app.quit()
+            return
+        win = state["win"] = Gtk.Window(application=app, css_classes=["sheet"], decorated=False)
+        LS.init_for_window(win)
+        LS.set_layer(win, LS.Layer.OVERLAY)
+        LS.set_namespace(win, "hotaru-keys")
+        LS.set_keyboard_mode(win, LS.KeyboardMode.EXCLUSIVE)
+        for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+            LS.set_anchor(win, e, True)
+        LS.set_exclusive_zone(win, -1)
+        # on the focused monitor
+        try:
+            focused = next(m["name"] for m in json.loads(subprocess.run(
+                ["hyprctl", "monitors", "-j"], capture_output=True, text=True, timeout=3).stdout)
+                if m.get("focused"))
+        except (StopIteration, ValueError, OSError, subprocess.SubprocessError):
+            focused = None
+        mons = Gdk.Display.get_default().get_monitors()
+        width = 1920
+        for i in range(mons.get_n_items()):
+            gm = mons.get_item(i)
+            if gm.get_connector() == focused:
+                LS.set_monitor(win, gm)
+                width = gm.get_geometry().width
+
+        prov = Gtk.CssProvider()
+        prov.load_from_string(css.replace("{fs}", str(16 if width >= 2200 else 14 if width >= 1600 else 13)))
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        data = grouped(load_binds(), with_extra=True)
+        ncols = 3 if width >= 1500 else 2
+        cols = [Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, valign=Gtk.Align.START)
+                for _ in range(ncols)]
+        heights = [0] * ncols
+        for cat in CATEGORIES:
+            rows = data.get(cat)
+            if not rows:
+                continue
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7, css_classes=["card"])
+            card.append(Gtk.Label(label=cat.upper(), xalign=0, css_classes=["cat"]))
+            for desc, combos, _b in rows:
+                row = Gtk.Box(spacing=18)
+                row.append(Gtk.Label(label=desc, xalign=0, hexpand=True, css_classes=["desc"]))
+                keys = Gtk.Box(spacing=6)
+                for j, combo in enumerate(combos[:2]):
+                    if j:
+                        keys.append(Gtk.Label(label="or", css_classes=["or"]))
+                    keys.append(caps(combo))
+                row.append(keys)
+                card.append(row)
+            c = heights.index(min(heights))
+            cols[c].append(card)
+            heights[c] += len(rows) + 2
+        grid = Gtk.Box(spacing=16, halign=Gtk.Align.CENTER, homogeneous=True)
+        for col in cols:
+            col.set_size_request(min(560 if width >= 2200 else 470, (width - 160) // ncols), -1)
+            grid.append(col)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, halign=Gtk.Align.CENTER,
+                        valign=Gtk.Align.CENTER)
+        outer.append(Gtk.Label(label="Keyboard shortcuts", css_classes=["sheet-title"]))
+        outer.append(Gtk.Label(label="SUPER is the Windows key  ·  change them in Hotaru Settings > "
+                                     "Shortcuts  ·  Esc closes", css_classes=["sheet-hint"],
+                               margin_bottom=14))
+        outer.append(grid)
+        win.set_child(outer)
+
+        keyc = Gtk.EventControllerKey()
+
+        def on_key(_c, keyval, _code, _state):
+            name = Gdk.keyval_name(keyval) or ""
+            if name.startswith(("Super", "Shift", "Control", "Alt", "Meta", "ISO_Level")):
+                return False                   # holding a modifier to read the sheet is fine
+            app.quit()
+            return True
+        keyc.connect("key-pressed", on_key)
+        win.add_controller(keyc)
+        click = Gtk.GestureClick(button=0)
+        click.connect("released", lambda *_: app.quit())
+        win.add_controller(click)
+        win.present()
+
+    app.connect("activate", activate)
+    app.run([])
+
+
+if __name__ == "__main__":
+    main()
