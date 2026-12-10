@@ -138,7 +138,7 @@ your local version of them.
 On a fresh CachyOS (or Arch) install:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lukaslenhard/Hotaru/main/.local/bin/hotaru-install | bash
+curl -fsSL https://raw.githubusercontent.com/lukaslenhard/hotaru/main/.local/bin/hotaru-install | bash
 ```
 
 It installs the packages, checks out the dotfiles, sets up the charge-limit
@@ -183,7 +183,7 @@ dotfiles push
 ### Restore on a new machine
 
 ```sh
-git clone --bare https://github.com/lukaslenhard/Hotaru.git ~/.dotfiles
+git clone --bare https://github.com/lukaslenhard/hotaru.git ~/.dotfiles
 alias dotfiles='git --git-dir=$HOME/.dotfiles --work-tree=$HOME'
 dotfiles checkout            # move conflicting files away first if it complains
 dotfiles config status.showUntrackedFiles no
