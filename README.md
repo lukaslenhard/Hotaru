@@ -53,6 +53,12 @@ wallpaper and the whole desktop recolours itself.
   battery warnings and charge limit, night light (schedule or sunset to
   sunrise), wallpaper slideshow, desktop widgets, touchpad, screenshots and
   recording, and which apps follow the palette.
+- **Displays:** drag your screens into place on an arrangement canvas (they
+  snap edge to edge), then set resolution, refresh rate, scale, orientation,
+  mirroring, per-display FreeSync, HDR, 10-bit and the main display
+  (workspaces 1–5). Nothing changes until you press Apply, and it undoes
+  itself after 15 seconds unless you keep it. *Identify* shows each
+  display's name on that display.
 - **Screenshots and recording:** `Print` opens a preview card (edit, pin on
   top, open folder, delete); `Super + Shift + R` records a region with a red
   dot and timer in the bar.
@@ -112,6 +118,7 @@ wallpaper and the whole desktop recolours itself.
 | `.config/environment.d/` | Session environment (GTK glass fix) |
 | `.local/bin/hotaru-theme` | Palette engine: wallpaper → colours → every app |
 | `.local/bin/hotaru-settings` | The settings app |
+| `.local/bin/hotaru-identify` | Shows each display's name on it (Settings > Displays > Identify) |
 | `.local/bin/hotaru-flyout`, `hotaru-flyout-open` | Bar flyouts: sound, Bluetooth, network, brightness, battery, media, updates |
 | `.local/bin/hotaru-launcher`, `hotaru-websearch` | App launcher (apps, calculator, emoji, web search) |
 | `.local/bin/hotaru-hello` | Welcome app |

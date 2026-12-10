@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""hotaru-identify 蛍: show each display's name on that display for a few seconds.
+
+    hotaru-identify [seconds]      (Hotaru Settings > Displays > Identify)
+"""
+import os
+import sys
+
+# gtk4-layer-shell must be loaded before libwayland-client
+_LS = "/usr/lib/libgtk4-layer-shell.so"
+if os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):
+    os.environ["LD_PRELOAD"] = f"{_LS} {os.environ.get('LD_PRELOAD', '')}".strip()
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+import json  # noqa: E402
+import subprocess  # noqa: E402
+
+import gi  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+
+SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 3
+
+CSS = """
+window.identify { background: transparent; }
+.card { background: alpha(@window_bg_color, 0.92); border-radius: 22px; padding: 22px 34px;
+        border: 2px solid alpha(@accent_bg_color, 0.9); }
+.name { font-size: 46px; font-weight: 800; }
+.detail { font-size: 15px; opacity: 0.75; }
+"""
+
+
+def hypr_monitors():
+    try:
+        out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True, timeout=3).stdout
+        return {m["name"]: m for m in json.loads(out or "[]")}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def main():
+    app = Gtk.Application(application_id="dev.hotaru.Identify")
+
+    def activate(app):
+        css = Gtk.CssProvider()
+        css.load_from_string(CSS)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        info = hypr_monitors()
+        mons = Gdk.Display.get_default().get_monitors()
+        for i in range(mons.get_n_items()):
+            gm = mons.get_item(i)
+            name = gm.get_connector() or f"Display {i + 1}"
+            m = info.get(name, {})
+            detail = " ".join(x for x in (m.get("make", ""), m.get("model", "")) if x).strip()
+            if m:
+                detail += f"  ·  {m['width']} × {m['height']}  ·  {m['refreshRate']:.0f} Hz"
+            w = Gtk.Window(application=app, css_classes=["identify"], decorated=False)
+            LS.init_for_window(w)
+            LS.set_layer(w, LS.Layer.OVERLAY)
+            LS.set_namespace(w, "hotaru-identify")
+            LS.set_monitor(w, gm)
+            LS.set_keyboard_mode(w, LS.KeyboardMode.NONE)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["card"])
+            box.append(Gtk.Label(label=name, css_classes=["name"]))
+            if detail:
+                box.append(Gtk.Label(label=detail, css_classes=["detail"]))
+            w.set_child(box)
+            w.present()
+        GLib.timeout_add(int(SECONDS * 1000), lambda: app.quit() or False)
+
+    app.connect("activate", activate)
+    app.run([])
+
+
+if __name__ == "__main__":
+    main()

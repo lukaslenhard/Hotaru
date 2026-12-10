@@ -18,7 +18,9 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
+gi.require_version("Pango", "1.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 HOME = Path.home()
 BIN = HOME / ".local" / "bin"
@@ -162,6 +164,13 @@ def write_user_lua(desk):
     for name, m in sorted(desk.get("monitors", {}).items()):
         spec = {"output": name, **m}
         parts.append("hl.monitor(" + lua_table(spec) + ")\n")
+    ws = desk.get("workspaces", {})
+    if ws.get("main"):
+        main, second = ws["main"], ws.get("second") or ws["main"]
+        parts.append("-- main display: workspaces 1-5, the other display 6-10\n"
+                     "for i = 1, 10 do\n    hl.workspace_rule({ workspace = tostring(i), "
+                     f"monitor = (i <= 5) and {json.dumps(main)} or {json.dumps(second)}, "
+                     "default = (i == 1 or i == 6), persistent = (i <= 5) })\nend\n")
     USER_LUA.write_text("\n".join(parts))
 
 
@@ -1134,14 +1143,53 @@ class HotaruWindow(Adw.ApplicationWindow):
 
     def page_displays(self):
         page = Adw.PreferencesPage()
-        try:
-            mons = json.loads(sh("hyprctl", "monitors", "-j") or "[]")
-        except ValueError:
-            mons = []
-        self.monitors = {m["name"]: m for m in mons}
+        self.disp_load()
 
+        # ── arrangement ──────────────────────────────────────────────────
+        g = Adw.PreferencesGroup(title="Arrangement",
+                                 description="Drag the screens to match how they stand on your desk; "
+                                             "click one to change it below.")
+        self.disp_canvas = Gtk.DrawingArea(content_height=250, hexpand=True)
+        self.disp_canvas.set_draw_func(self.disp_draw)
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", self.disp_drag_begin)
+        drag.connect("drag-update", self.disp_drag_update)
+        drag.connect("drag-end", self.disp_drag_end)
+        self.disp_canvas.add_controller(drag)
+        frame = Gtk.Frame(child=self.disp_canvas, css_classes=["card"], margin_bottom=6)
+        g.add(frame)
+
+        bar = Gtk.Box(spacing=8)
+        ident = Gtk.Button(label="Identify", css_classes=["pill"],
+                           tooltip_text="Show each display's name on that display")
+        ident.connect("clicked", lambda *_: subprocess.Popen(
+            [str(Path.home() / ".local/bin/hotaru-identify")], start_new_session=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        bar.append(ident)
+        self.disp_status = Gtk.Label(hexpand=True, xalign=1, css_classes=["dim-label"])
+        bar.append(self.disp_status)
+        self.disp_revert_btn = Gtk.Button(label="Revert", css_classes=["pill"])
+        self.disp_revert_btn.connect("clicked", lambda *_: self.disp_discard())
+        self.disp_apply_btn = Gtk.Button(label="Apply", css_classes=["pill", "suggested-action"])
+        self.disp_apply_btn.connect("clicked", lambda *_: self.disp_apply())
+        bar.append(self.disp_revert_btn)
+        bar.append(self.disp_apply_btn)
+        g.add(bar)
+        page.add(g)
+
+        # ── the selected display ─────────────────────────────────────────
+        self.disp_group = Adw.PreferencesGroup()
+        self.disp_rows = []
+        page.add(self.disp_group)
+        self.disp_hdr_group = Adw.PreferencesGroup(title="Colour")
+        self.disp_hdr_rows = []
+        page.add(self.disp_hdr_group)
+        self.disp_fill()
+
+        # ── whole system ─────────────────────────────────────────────────
         v = hypr_read(self.DISPLAY_KEYS)
-        g = Adw.PreferencesGroup(title="FreeSync and tearing")
+        g = Adw.PreferencesGroup(title="FreeSync and tearing",
+                                 description="For all displays; a display can override FreeSync above.")
         g.add(self.h_combo(v, "misc.vrr", "FreeSync / VRR",
                            [(0, "Off"), (1, "Always on"), (2, "Fullscreen apps"),
                             (3, "Fullscreen games and videos")],
@@ -1152,17 +1200,12 @@ class HotaruWindow(Adw.ApplicationWindow):
 
         page.add(self.night_light_group())
 
-        page.add(Adw.PreferencesGroup(
-            description="Resolution, scale, HDR and colour depth ask for confirmation and undo "
-                        "themselves after 15 seconds if you don't keep them."))
-        for m in sorted(mons, key=lambda m: m["x"]):
-            page.add(self.monitor_group(m))
-
         b = Gtk.Button(label="Reset to defaults", halign=Gtk.Align.CENTER, margin_top=6,
                        css_classes=["pill"])
 
         def reset(*_):
             self.desk.pop("monitors", None)
+            self.desk.pop("workspaces", None)
             for k in self.DISPLAY_KEYS:
                 self.desk.get("hypr", {}).pop(k, None)
             DESKTOP.parent.mkdir(parents=True, exist_ok=True)
@@ -1175,141 +1218,549 @@ class HotaruWindow(Adw.ApplicationWindow):
         gb = Adw.PreferencesGroup()
         gb.add(b)
         page.add(gb)
+        self.disp_sync_buttons()
         return page
 
-    def monitor_state(self, m):
-        """Current settings of one monitor: saved override, else what it runs right now."""
-        saved = self.desk.get("monitors", {}).get(m["name"], {})
-        st = {"mode": f"{m['width']}x{m['height']}@{m['refreshRate']:.2f}",
-              "scale": m["scale"],
-              "cm": "hdr" if m.get("colorManagementPreset", "").startswith("hdr") else "srgb",
-              "bitdepth": 10 if "2101010" in m.get("currentFormat", "") else 8,
-              "sdrbrightness": m.get("sdrBrightness", 1.0),
-              "sdrsaturation": m.get("sdrSaturation", 1.0)}
-        st.update({k: saved[k] for k in st if k in saved})
-        return st
+    # ── display model ────────────────────────────────────────────────────
+    # self.disp_live:  {name: hyprctl monitor dict}   (all outputs, also disabled ones)
+    # self.disp_saved: {name: spec}  what runs now     self.disp_spec: {name: spec}  pending
+    # spec keys: mode, position, scale, transform, cm, bitdepth, sdrbrightness, sdrsaturation,
+    #            optional vrr, mirror, disabled (then only {"disabled": True})
+    ORIENTATIONS = [(0, "Landscape"), (1, "Portrait (90°)"), (2, "Landscape, upside down (180°)"),
+                    (3, "Portrait, flipped (270°)")]
+    MON_VRR = [(None, "Same as all displays"), (0, "Off"), (1, "Always on"), (2, "Fullscreen only")]
 
-    def monitor_group(self, m):
-        name = m["name"]
-        st = self.monitor_state(m)
-        hdr_ok = edid_hdr(name)
-        g = Adw.PreferencesGroup(title=name, description=f"{m.get('make', '')} "
-                                 f"{m.get('model', '')}".strip() + ("  ·  HDR capable" if hdr_ok else ""))
-        modes = []
-        for md in m.get("availableModes", []):
+    def disp_load(self):
+        try:
+            mons = json.loads(sh("hyprctl", "monitors", "all", "-j") or "[]")
+        except ValueError:
+            mons = []
+        self.disp_live = {m["name"]: m for m in mons}
+        self.monitors = {n: m for n, m in self.disp_live.items() if not m.get("disabled")}
+        saved = self.desk.get("monitors", {})
+        self.disp_saved = {}
+        for n, m in self.disp_live.items():
+            sp = {"mode": f"{m['width']}x{m['height']}@{m['refreshRate']:.2f}",
+                  "position": f"{m['x']}x{m['y']}", "scale": m["scale"],
+                  "transform": m.get("transform", 0),
+                  "cm": "hdr" if m.get("colorManagementPreset", "").startswith("hdr") else "srgb",
+                  "bitdepth": 10 if "2101010" in m.get("currentFormat", "") else 8,
+                  "sdrbrightness": m.get("sdrBrightness", 1.0),
+                  "sdrsaturation": m.get("sdrSaturation", 1.0)}
+            if m.get("mirrorOf") not in (None, "", "none"):
+                sp["mirror"] = m["mirrorOf"]
+            old = saved.get(n, {})
+            if "vrr" in old:
+                sp["vrr"] = old["vrr"]
+            if m.get("disabled") or old.get("disabled"):
+                sp = {**{k: v for k, v in old.items() if k != "disabled"}, "disabled": True}
+                sp.setdefault("mode", self.disp_modes(n)[0] if self.disp_modes(n) else "preferred")
+                sp.setdefault("scale", 1.0)
+            self.disp_saved[n] = sp
+        self.disp_spec = json.loads(json.dumps(self.disp_saved))
+        ws = self.desk.get("workspaces", {})
+        self.disp_main = ws.get("main") or self._main_from_rules()
+        if getattr(self, "disp_sel", None) not in self.disp_live:
+            self.disp_sel = self.disp_main if self.disp_main in self.disp_live else next(iter(self.disp_live), None)
+        self.disp_drag = None
+
+    def _main_from_rules(self):
+        """Which display workspace 1 lives on right now."""
+        try:
+            for w in json.loads(sh("hyprctl", "workspaces", "-j") or "[]"):
+                if w.get("id") == 1:
+                    return w.get("monitor")
+        except ValueError:
+            pass
+        return None
+
+    def disp_modes(self, name):
+        """["2560x1440@359.98", ...] biggest first, then fastest."""
+        out = []
+        for md in self.disp_live.get(name, {}).get("availableModes", []):
             md = md.removesuffix("Hz")
-            if md not in modes:
-                modes.append(md)
-        cur = min(modes, key=lambda md: self._mode_distance(md, m)) if modes else st["mode"]
-        mode_row = Adw.ComboRow(title="Resolution and refresh rate",
-                                model=Gtk.StringList.new([self._mode_label(md) for md in modes]))
-        mode_row.set_selected(modes.index(cur) if cur in modes else 0)
-        mode_row.connect("notify::selected", lambda w, _: self._loading or self.apply_monitor(
-            name, mode=modes[w.get_selected()]))
-        g.add(mode_row)
+            if md not in out:
+                out.append(md)
 
-        scale_row = Adw.ComboRow(title="Scale", model=Gtk.StringList.new(
-            [f"{int(sc * 100)} %" for sc in self.SCALES]))
-        scale_row.set_selected(self.SCALES.index(min(self.SCALES, key=lambda sc: abs(sc - st["scale"]))))
-        scale_row.connect("notify::selected", lambda w, _: self._loading or self.apply_monitor(
-            name, scale=self.SCALES[w.get_selected()]))
-        g.add(scale_row)
+        def key(md):
+            res, _, hz = md.partition("@")
+            w, _, h = res.partition("x")
+            try:
+                return (-int(w) * int(h), -float(hz))
+            except ValueError:
+                return (0, 0)
+        return sorted(out, key=key)
 
+    @staticmethod
+    def _split_mode(md):
+        res, _, hz = md.partition("@")
+        try:
+            return res, float(hz)
+        except ValueError:
+            return res, 0.0
+
+    def disp_placed(self):
+        """Displays drawn in the arrangement: on, and not mirroring another one."""
+        return [n for n, sp in self.disp_spec.items() if not sp.get("disabled") and not sp.get("mirror")]
+
+    def disp_rect(self, name):
+        """Logical rectangle (x, y, w, h) of a display in the pending layout."""
+        sp = self.disp_spec[name]
+        res, _ = self._split_mode(sp.get("mode", "1920x1080@60"))
+        try:
+            w, h = (int(v) for v in res.split("x"))
+        except ValueError:
+            w, h = 1920, 1080
+        if sp.get("transform", 0) % 2:
+            w, h = h, w
+        sc = float(sp.get("scale", 1.0)) or 1.0
+        try:
+            x, y = (int(float(v)) for v in str(sp.get("position", "0x0")).split("x"))
+        except ValueError:
+            x, y = 0, 0
+        return [x, y, round(w / sc), round(h / sc)]
+
+    def disp_set_pos(self, name, x, y):
+        self.disp_spec[name]["position"] = f"{int(round(x))}x{int(round(y))}"
+
+    def disp_normalize(self):
+        placed = self.disp_placed()
+        if not placed:
+            return
+        rs = {n: self.disp_rect(n) for n in placed}
+        mx, my = min(r[0] for r in rs.values()), min(r[1] for r in rs.values())
+        for n, r in rs.items():
+            self.disp_set_pos(n, r[0] - mx, r[1] - my)
+
+    def disp_resize(self, name, change):
+        """Change size-affecting settings and push neighbours along so nothing overlaps or gaps."""
+        before = self.disp_rect(name)
+        self.disp_spec[name].update(change)
+        after = self.disp_rect(name)
+        dw, dh = after[2] - before[2], after[3] - before[3]
+        for n in self.disp_placed():
+            if n == name:
+                continue
+            r = self.disp_rect(n)
+            nx, ny = r[0], r[1]
+            if r[0] >= before[0] + before[2]:
+                nx += dw
+            if r[1] >= before[1] + before[3]:
+                ny += dh
+            self.disp_set_pos(n, nx, ny)
+        self.disp_normalize()
+
+    def disp_snap(self, name):
+        """Attach the dragged display to the nearest edge of another one, without overlaps."""
+        r = self.disp_rect(name)
+        others = [self.disp_rect(n) for n in self.disp_placed() if n != name]
+        if not others:
+            self.disp_set_pos(name, 0, 0)
+            return
+
+        def overlaps(x, y):
+            return any(x < o[0] + o[2] and o[0] < x + r[2] and y < o[1] + o[3] and o[1] < y + r[3]
+                       for o in others)
+
+        def align(v, lo, size, osize, snap):
+            v = max(lo - size + 1, min(v, lo + osize - 1))       # keep the edges touching
+            for a in (lo, lo + (osize - size) / 2, lo + osize - size):
+                if abs(v - a) < snap:
+                    return a
+            return v
+
+        best = None
+        for o in others:
+            snap = min(r[2], r[3], o[2], o[3]) * 0.12
+            cands = [(x, align(r[1], o[1], r[3], o[3], snap)) for x in (o[0] - r[2], o[0] + o[2])]
+            cands += [(align(r[0], o[0], r[2], o[2], snap), y) for y in (o[1] - r[3], o[1] + o[3])]
+            for cx, cy in cands:
+                if overlaps(cx, cy):
+                    continue
+                d = (cx - r[0]) ** 2 + (cy - r[1]) ** 2
+                if best is None or d < best[0]:
+                    best = (d, cx, cy)
+        if best:
+            self.disp_set_pos(name, best[1], best[2])
+        self.disp_normalize()
+
+    def disp_dirty(self):
+        return self.disp_spec != self.disp_saved
+
+    def disp_sync_buttons(self):
+        dirty = self.disp_dirty()
+        self.disp_apply_btn.set_sensitive(dirty)
+        self.disp_revert_btn.set_sensitive(dirty)
+        self.disp_status.set_label("Changes not applied yet" if dirty else "")
+
+    def disp_changed(self, refill=False):
+        self.disp_canvas.queue_draw()
+        self.disp_sync_buttons()
+        if refill:
+            self.disp_fill()
+
+    # ── arrangement canvas ───────────────────────────────────────────────
+    def disp_layout(self, width, height):
+        """Canvas transform: (factor, offset_x, offset_y) to fit all displays."""
+        placed = self.disp_placed()
+        if not placed:
+            return 1, 0, 0
+        rs = [self.disp_rect(n) for n in placed]
+        x0, y0 = min(r[0] for r in rs), min(r[1] for r in rs)
+        x1, y1 = max(r[0] + r[2] for r in rs), max(r[1] + r[3] for r in rs)
+        pad = 28
+        f = min((width - 2 * pad) / max(x1 - x0, 1), (height - 2 * pad) / max(y1 - y0, 1))
+        return f, (width - (x1 - x0) * f) / 2 - x0 * f, (height - (y1 - y0) * f) / 2 - y0 * f
+
+    def disp_draw(self, area, cr, width, height):
+        import math
+        f, ox, oy = self.disp_layout(width, height)
+        fg = area.get_color()
+        try:
+            acc = Adw.StyleManager.get_default().get_accent_color_rgba()
+        except AttributeError:
+            acc = fg
+        for name in self.disp_placed():
+            x, y, w, h = self.disp_rect(name)
+            if self.disp_drag and self.disp_drag["name"] == name:
+                x += self.disp_drag["dx"] / f
+                y += self.disp_drag["dy"] / f
+            px, py, pw, ph = ox + x * f + 2, oy + y * f + 2, w * f - 4, h * f - 4
+            rad = 10
+            cr.new_sub_path()
+            cr.arc(px + pw - rad, py + rad, rad, -math.pi / 2, 0)
+            cr.arc(px + pw - rad, py + ph - rad, rad, 0, math.pi / 2)
+            cr.arc(px + rad, py + ph - rad, rad, math.pi / 2, math.pi)
+            cr.arc(px + rad, py + rad, rad, math.pi, 3 * math.pi / 2)
+            cr.close_path()
+            sel = name == self.disp_sel
+            if sel:
+                cr.set_source_rgba(acc.red, acc.green, acc.blue, 0.28)
+            else:
+                cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.08)
+            cr.fill_preserve()
+            c = acc if sel else fg
+            cr.set_source_rgba(c.red, c.green, c.blue, 0.95 if sel else 0.35)
+            cr.set_line_width(2.5 if sel else 1.2)
+            cr.stroke()
+
+            sp = self.disp_spec[name]
+            mirrored_by = [n for n, s in self.disp_spec.items() if s.get("mirror") == name]
+            lines = [name + ("  ★" if name == self.disp_main else "")]
+            res, hz = self._split_mode(sp.get("mode", ""))
+            lines.append(f"{res.replace('x', ' × ')}  ·  {hz:.0f} Hz")
+            if mirrored_by:
+                lines.append("mirrored on " + ", ".join(mirrored_by))
+            layout = PangoCairo.create_layout(cr)
+            layout.set_alignment(Pango.Alignment.CENTER)
+            layout.set_markup(f"<b>{GLib.markup_escape_text(lines[0])}</b>\n"
+                              + GLib.markup_escape_text("\n".join(lines[1:])), -1)
+            layout.set_font_description(Pango.FontDescription.from_string("Sans 9.5"))
+            lw, lh = layout.get_pixel_size()
+            if lw < pw - 8 and lh < ph - 8:
+                cr.move_to(px + (pw - lw) / 2, py + (ph - lh) / 2)
+                cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.95)
+                PangoCairo.show_layout(cr, layout)
+
+    def disp_hit(self, cx, cy):
+        f, ox, oy = self.disp_layout(self.disp_canvas.get_width(), self.disp_canvas.get_height())
+        for name in self.disp_placed():
+            x, y, w, h = self.disp_rect(name)
+            if ox + x * f <= cx <= ox + (x + w) * f and oy + y * f <= cy <= oy + (y + h) * f:
+                return name
+        return None
+
+    def disp_drag_begin(self, _g, x, y):
+        name = self.disp_hit(x, y)
+        self.disp_drag = {"name": name, "dx": 0, "dy": 0} if name else None
+        if name and name != self.disp_sel:
+            self.disp_sel = name
+            self.disp_fill()
+        self.disp_canvas.queue_draw()
+
+    def disp_drag_update(self, _g, dx, dy):
+        if self.disp_drag and len(self.disp_placed()) > 1:
+            self.disp_drag.update(dx=dx, dy=dy)
+            self.disp_canvas.queue_draw()
+
+    def disp_drag_end(self, _g, dx, dy):
+        d, self.disp_drag = self.disp_drag, None
+        if d and abs(dx) + abs(dy) > 4 and len(self.disp_placed()) > 1:
+            f, _ox, _oy = self.disp_layout(self.disp_canvas.get_width(), self.disp_canvas.get_height())
+            x, y, _w, _h = self.disp_rect(d["name"])
+            self.disp_set_pos(d["name"], x + dx / f, y + dy / f)
+            self.disp_snap(d["name"])
+        self.disp_changed()
+
+    # ── the selected display's rows ──────────────────────────────────────
+    def disp_fill(self):
+        was_loading, self._loading = self._loading, True
+        for r in self.disp_rows:
+            self.disp_group.remove(r)
+        for r in self.disp_hdr_rows:
+            self.disp_hdr_group.remove(r)
+        self.disp_rows, self.disp_hdr_rows = [], []
+        name = self.disp_sel
+        if not name:
+            self.disp_group.set_title("No displays found")
+            self._loading = was_loading
+            return
+        m, sp = self.disp_live[name], self.disp_spec[name]
+        add = lambda r: (self.disp_group.add(r), self.disp_rows.append(r))      # noqa: E731
+        add_c = lambda r: (self.disp_hdr_group.add(r), self.disp_hdr_rows.append(r))  # noqa: E731
+
+        title = " ".join(x for x in (m.get("make", ""), m.get("model", "")) if x) or name
+        desc = [name]
+        pw, ph = m.get("physicalWidth", 0), m.get("physicalHeight", 0)
+        if pw and ph:
+            desc.append(f"{(pw ** 2 + ph ** 2) ** 0.5 / 25.4:.0f}″")
+        modes = self.disp_modes(name)
+        if modes:
+            desc.append(self._split_mode(modes[0])[0].replace("x", " × ") + " native")
+        self.disp_group.set_title(title)
+        self.disp_group.set_description("  ·  ".join(desc))
+
+        names = list(self.disp_live)
+        if len(names) > 1:
+            pick = Adw.ComboRow(title="Display", model=Gtk.StringList.new(
+                [f"{n}  ·  " + (" ".join(x for x in (self.disp_live[n].get("make", ""),
+                                                      self.disp_live[n].get("model", "")) if x) or n)
+                 for n in names]))
+            pick.set_selected(names.index(name))
+
+            def on_pick(w, _):
+                if self._loading:
+                    return
+                self.disp_sel = names[w.get_selected()]
+                GLib.idle_add(lambda: (self.disp_fill(), self.disp_canvas.queue_draw()) and False)
+            pick.connect("notify::selected", on_pick)
+            add(pick)
+
+        on = Adw.SwitchRow(title="Use this display")
+        on.set_active(not sp.get("disabled"))
+        enabled_others = [n for n, s in self.disp_spec.items() if n != name and not s.get("disabled")]
+        on.set_sensitive(bool(enabled_others) or sp.get("disabled"))
+        if not enabled_others and not sp.get("disabled"):
+            on.set_subtitle("The only display can't be turned off")
+
+        def on_toggle(w, _):
+            if self._loading:
+                return
+            if w.get_active():
+                self.disp_spec[name].pop("disabled", None)
+                self.disp_spec[name].setdefault("transform", 0)
+                self.disp_spec[name].setdefault("cm", "srgb")
+                self.disp_spec[name].setdefault("bitdepth", 8)
+                others = [self.disp_rect(n) for n in self.disp_placed() if n != name]
+                right = max((r[0] + r[2] for r in others), default=0)
+                self.disp_set_pos(name, right, 0)
+                self.disp_snap(name)
+            else:
+                for n, s in self.disp_spec.items():     # nothing may mirror a display that is off
+                    if s.get("mirror") == name:
+                        s.pop("mirror")
+                self.disp_spec[name]["disabled"] = True
+                self.disp_normalize()
+            GLib.idle_add(lambda: self.disp_changed(refill=True) and False)
+        on.connect("notify::active", on_toggle)
+        add(on)
+        if sp.get("disabled"):
+            self._loading = was_loading
+            return
+
+        if len(self.disp_live) > 1:
+            main = Adw.SwitchRow(title="Main display",
+                                 subtitle="Workspaces 1–5 open here, 6–10 on the other display")
+            main.set_active(name == self.disp_main)
+            main.set_sensitive(name != self.disp_main)
+            main.connect("notify::active", lambda w, _: self._loading or not w.get_active()
+                         or self.disp_set_main(name))
+            add(main)
+
+        # resolution, then refresh rates of that resolution
+        res_list = []
+        for md in modes:
+            r = self._split_mode(md)[0]
+            if r not in res_list:
+                res_list.append(r)
+        cur_res, cur_hz = self._split_mode(sp.get("mode", ""))
+        if cur_res not in res_list and res_list:
+            cur_res = res_list[0]
+        res_row = Adw.ComboRow(title="Resolution", model=Gtk.StringList.new(
+            [r.replace("x", " × ") + ("  (native)" if i == 0 else "") for i, r in enumerate(res_list)]))
+        if res_list:
+            res_row.set_selected(res_list.index(cur_res))
+        rates = [self._split_mode(md)[1] for md in modes if self._split_mode(md)[0] == cur_res]
+        hz_row = Adw.ComboRow(title="Refresh rate", model=Gtk.StringList.new(
+            [f"{hz:.2f}".rstrip("0").rstrip(".") + " Hz" for hz in rates]))
+        if rates:
+            hz_row.set_selected(min(range(len(rates)), key=lambda i: abs(rates[i] - cur_hz)))
+
+        def on_res(w, _):
+            if self._loading or not res_list:
+                return
+            r = res_list[w.get_selected()]
+            fastest = max(self._split_mode(md)[1] for md in modes if self._split_mode(md)[0] == r)
+            self.disp_resize(name, {"mode": f"{r}@{fastest:.2f}"})
+            GLib.idle_add(lambda: self.disp_changed(refill=True) and False)
+
+        def on_hz(w, _):
+            if self._loading or not rates:
+                return
+            self.disp_spec[name]["mode"] = f"{cur_res}@{rates[w.get_selected()]:.2f}"
+            self.disp_changed()
+        res_row.connect("notify::selected", on_res)
+        hz_row.connect("notify::selected", on_hz)
+        add(res_row)
+        add(hz_row)
+
+        scale_row = Adw.ComboRow(title="Scale", subtitle="Size of text and apps",
+                                 model=Gtk.StringList.new([f"{int(sc * 100)} %" for sc in self.SCALES]))
+        scale_row.set_selected(self.SCALES.index(min(self.SCALES, key=lambda sc: abs(sc - float(sp.get("scale", 1))))))
+        scale_row.connect("notify::selected", lambda w, _: self._loading or (
+            self.disp_resize(name, {"scale": self.SCALES[w.get_selected()]}), self.disp_changed()))
+        add(scale_row)
+
+        rot = Adw.ComboRow(title="Orientation", model=Gtk.StringList.new([t for _, t in self.ORIENTATIONS]))
+        rot.set_selected(next((i for i, (v, _) in enumerate(self.ORIENTATIONS) if v == sp.get("transform", 0)), 0))
+        rot.connect("notify::selected", lambda w, _: self._loading or (
+            self.disp_resize(name, {"transform": self.ORIENTATIONS[w.get_selected()][0]}), self.disp_changed()))
+        add(rot)
+
+        targets = [n for n, s in self.disp_spec.items()
+                   if n != name and not s.get("disabled") and not s.get("mirror")]
+        if targets and not any(s.get("mirror") == name for s in self.disp_spec.values()):
+            mir = Adw.ComboRow(title="Mirror", subtitle="Show the same picture as another display",
+                               model=Gtk.StringList.new(["Don't mirror"] + [f"Mirror {t}" for t in targets]))
+            mir.set_selected(targets.index(sp["mirror"]) + 1 if sp.get("mirror") in targets else 0)
+
+            def on_mirror(w, _):
+                if self._loading:
+                    return
+                i = w.get_selected()
+                if i:
+                    self.disp_spec[name]["mirror"] = targets[i - 1]
+                else:
+                    self.disp_spec[name].pop("mirror", None)
+                    others = [self.disp_rect(n) for n in self.disp_placed() if n != name]
+                    self.disp_set_pos(name, max((r[0] + r[2] for r in others), default=0), 0)
+                    self.disp_snap(name)
+                self.disp_normalize()
+                GLib.idle_add(lambda: self.disp_changed(refill=True) and False)
+            mir.connect("notify::selected", on_mirror)
+            add(mir)
+
+        vrr_ok = m.get("hardwareDetails", {}).get("vrrCapable", True)
+        vrr = Adw.ComboRow(title="FreeSync on this display",
+                           subtitle="" if vrr_ok else "This display doesn't report FreeSync support",
+                           model=Gtk.StringList.new([t for _, t in self.MON_VRR]))
+        vrr.set_selected(next((i for i, (v, _) in enumerate(self.MON_VRR) if v == sp.get("vrr")), 0))
+        vrr.set_sensitive(vrr_ok or "vrr" in sp)
+
+        def on_vrr(w, _):
+            if self._loading:
+                return
+            v = self.MON_VRR[w.get_selected()][0]
+            if v is None:
+                self.disp_spec[name].pop("vrr", None)
+            else:
+                self.disp_spec[name]["vrr"] = v
+            self.disp_changed()
+        vrr.connect("notify::selected", on_vrr)
+        add(vrr)
+
+        # colour: HDR etc.
+        hdr_ok = m.get("hardwareDetails", {}).get("hdr") or edid_hdr(name)
+        self.disp_hdr_group.set_description(f"{name}: " + ("HDR capable" if hdr_ok else "SDR display"))
         hdr = Adw.SwitchRow(title="HDR", subtitle="High dynamic range for HDR games and videos"
-                            if hdr_ok else "This monitor doesn't report HDR support")
-        hdr.set_active(st["cm"] == "hdr")
-        hdr.set_sensitive(hdr_ok or st["cm"] == "hdr")
-        g.add(hdr)
-
+                            if hdr_ok else "This display doesn't report HDR support")
+        hdr.set_active(sp.get("cm") == "hdr")
+        hdr.set_sensitive(bool(hdr_ok) or sp.get("cm") == "hdr")
         bits = Adw.SwitchRow(title="10-bit colour", subtitle="Smoother gradients; HDR turns it on")
-        bits.set_active(st["bitdepth"] == 10)
-        g.add(bits)
-
-        bright = Adw.SpinRow.new_with_range(0.5, 3.0, 0.05)
-        bright.set_title("SDR brightness in HDR")
-        bright.set_subtitle("How bright normal (non-HDR) windows look while HDR is on")
-        bright.set_digits(2)
-        bright.set_value(float(st["sdrbrightness"]))
-        sat = Adw.SpinRow.new_with_range(0.5, 1.5, 0.05)
-        sat.set_title("SDR saturation in HDR")
-        sat.set_digits(2)
-        sat.set_value(float(st["sdrsaturation"]))
-        for r in (bright, sat):
-            r.set_visible(st["cm"] == "hdr")
-            g.add(r)
+        bits.set_active(sp.get("bitdepth") == 10)
+        bits.set_sensitive(sp.get("cm") != "hdr")
 
         def on_hdr(w, _):
             if self._loading:
                 return
-            on = w.get_active()
-            bright.set_visible(on)
-            sat.set_visible(on)
-            changes = {"cm": "hdr" if on else "srgb"}
-            if on:
-                changes["bitdepth"] = 10
-            self.apply_monitor(name, **changes)
+            self.disp_spec[name]["cm"] = "hdr" if w.get_active() else "srgb"
+            if w.get_active():
+                self.disp_spec[name]["bitdepth"] = 10
+            GLib.idle_add(lambda: self.disp_changed(refill=True) and False)
         hdr.connect("notify::active", on_hdr)
-        bits.connect("notify::active", lambda w, _: self._loading or self.apply_monitor(
-            name, bitdepth=10 if w.get_active() else 8))
-        bright.connect("notify::value", lambda w, _: self._loading or self.apply_monitor(
-            name, confirm=False, sdrbrightness=round(w.get_value(), 2)))
-        sat.connect("notify::value", lambda w, _: self._loading or self.apply_monitor(
-            name, confirm=False, sdrsaturation=round(w.get_value(), 2)))
-        return g
+        bits.connect("notify::active", lambda w, _: self._loading or (
+            self.disp_spec[name].update(bitdepth=10 if w.get_active() else 8), self.disp_changed()))
+        add_c(hdr)
+        add_c(bits)
+
+        if sp.get("cm") == "hdr":
+            bright = Adw.SpinRow.new_with_range(0.5, 3.0, 0.05)
+            bright.set_title("SDR brightness in HDR")
+            bright.set_subtitle("How bright normal (non-HDR) windows look; changes right away")
+            bright.set_digits(2)
+            bright.set_value(float(sp.get("sdrbrightness", 1.0)))
+            sat = Adw.SpinRow.new_with_range(0.5, 1.5, 0.05)
+            sat.set_title("SDR saturation in HDR")
+            sat.set_digits(2)
+            sat.set_value(float(sp.get("sdrsaturation", 1.0)))
+            bright.connect("notify::value", lambda w, _: self._loading or self.disp_live_tweak(
+                name, sdrbrightness=round(w.get_value(), 2)))
+            sat.connect("notify::value", lambda w, _: self._loading or self.disp_live_tweak(
+                name, sdrsaturation=round(w.get_value(), 2)))
+            add_c(bright)
+            add_c(sat)
+        self._loading = was_loading
+
+    # ── applying ─────────────────────────────────────────────────────────
+    def disp_push(self, specs):
+        """Send monitor rules to Hyprland: displays that stay on first, so one is always lit."""
+        order = sorted(specs, key=lambda n: (bool(specs[n].get("disabled")), bool(specs[n].get("mirror"))))
+        for n in order:
+            sp = specs[n]
+            rule = {"output": n, "disabled": True} if sp.get("disabled") else {"output": n, **sp}
+            out = sh("hyprctl", "eval", "hl.monitor(" + lua_table(rule) + ")")
+            if out and out != "ok":
+                self.toast(out.splitlines()[-1][:120])
 
     @staticmethod
-    def _mode_distance(md, m):
-        try:
-            res, hz = md.split("@")
-            w, h = (int(x) for x in res.split("x"))
-            return abs(w - m["width"]) * 10 + abs(h - m["height"]) * 10 + abs(float(hz) - m["refreshRate"])
-        except ValueError:
-            return 1e9
+    def disp_clean(specs):
+        out = {}
+        for n, sp in specs.items():
+            out[n] = {"disabled": True} if sp.get("disabled") else {
+                k: v for k, v in sp.items() if not (k == "position" and sp.get("mirror"))}
+        return out
 
-    @staticmethod
-    def _mode_label(md):
-        res, _, hz = md.partition("@")
-        try:
-            return f"{res.replace('x', ' × ')}  ·  {float(hz):.0f} Hz"
-        except ValueError:
-            return md
+    def disp_live_tweak(self, name, **changes):
+        """SDR brightness/saturation: applied and saved at once, no confirmation needed."""
+        self.disp_spec[name].update(changes)
+        self.disp_saved.setdefault(name, {}).update(changes)
+        rule = {"output": name, **self.disp_spec[name]}
+        sh("hyprctl", "eval", "hl.monitor(" + lua_table(rule) + ")")
+        saved = self.desk.setdefault("monitors", {})
+        saved.setdefault(name, dict(self.disp_saved[name])).update(changes)
+        self.save_desk()
 
-    def monitor_specs(self, saved):
-        """Full spec for every monitor, laid out left to right (keeping their order)."""
-        specs, x = {}, 0
-        for m in sorted(self.monitors.values(), key=lambda m: m["x"]):
-            st = self.monitor_state(m)
-            st.update(saved.get(m["name"], {}))
-            st.pop("position", None)
-            w = int(st["mode"].split("x")[0])
-            specs[m["name"]] = {"mode": st["mode"], "position": f"{x}x{m['y']}", **{
-                k: st[k] for k in ("scale", "cm", "bitdepth", "sdrbrightness", "sdrsaturation")}}
-            x += round(w / st["scale"])
-        return specs
+    def disp_discard(self):
+        self.disp_spec = json.loads(json.dumps(self.disp_saved))
+        self.disp_changed(refill=True)
 
-    def apply_monitor(self, name, confirm=True, **changes):
-        before = {n: dict(sp) for n, sp in self.desk.get("monitors", {}).items()}
-        prev_specs = self.monitor_specs(before)
-        wanted = {n: dict(sp) for n, sp in before.items()}
-        wanted.setdefault(name, {}).update(changes)
-        specs = self.monitor_specs(wanted)
-
-        def push(specs_):
-            for n, sp in specs_.items():
-                out = sh("hyprctl", "eval", "hl.monitor(" + lua_table({"output": n, **sp}) + ")")
-                if out and out != "ok":
-                    self.toast(out.splitlines()[-1][:120])
+    def disp_apply(self):
+        new, old = self.disp_clean(self.disp_spec), self.disp_clean(self.disp_saved)
+        self.disp_push(new)
 
         def keep():
-            self.desk["monitors"] = specs
+            self.desk["monitors"] = new
+            self.disp_saved = json.loads(json.dumps(self.disp_spec))
             self.save_desk()
+            self.disp_changed()
+            self.toast("Display settings saved")
 
-        push(specs)
-        if not confirm:
-            keep()
-            return
-        dlg = Adw.AlertDialog(heading="Keep these display settings?",
-                              body="Reverting in 15 seconds.")
+        def revert():
+            self.disp_push(old)
+            self.disp_discard()
+            GLib.timeout_add(1500, lambda: self.rebuild("displays") or False)
+
+        dlg = Adw.AlertDialog(heading="Keep these display settings?", body="Reverting in 15 seconds.")
         dlg.add_response("revert", "Revert")
         dlg.add_response("keep", "Keep")
         dlg.set_response_appearance("keep", Adw.ResponseAppearance.SUGGESTED)
@@ -1329,14 +1780,31 @@ class HotaruWindow(Adw.ApplicationWindow):
         def done(_d, response):
             if left[0] > 0:
                 GLib.source_remove(src)
-            if response == "keep":
-                keep()
-                self.toast("Display settings saved")
-            else:
-                push(prev_specs)
-                GLib.timeout_add(1200, lambda: self.rebuild("displays") or False)
+            keep() if response == "keep" else revert()
         dlg.connect("response", done)
         dlg.present(self)
+
+    def disp_set_main(self, name):
+        """Workspaces 1-5 on this display, 6-10 on the next one; moves open workspaces now."""
+        others = [n for n, s in self.disp_spec.items() if n != name and not s.get("disabled")]
+        second = others[0] if others else name
+        self.disp_main = name
+        self.desk["workspaces"] = {"main": name, "second": second}
+        for i in range(1, 11):
+            mon = name if i <= 5 else second
+            sh("hyprctl", "eval", "hl.workspace_rule(" + lua_table(
+                {"workspace": str(i), "monitor": mon, "default": i in (1, 6), "persistent": i <= 5}) + ")")
+        try:
+            open_ws = [w["id"] for w in json.loads(sh("hyprctl", "workspaces", "-j") or "[]")]
+        except ValueError:
+            open_ws = []
+        for i in open_ws:
+            if 1 <= i <= 10:
+                sh("hyprctl", "dispatch", "hl.dsp.workspace.move(" + lua_table(
+                    {"workspace": i, "monitor": name if i <= 5 else second}) + ")")
+        self.save_desk()
+        self.toast(f"{name} is now the main display")
+        GLib.idle_add(lambda: self.disp_changed(refill=True) and False)
 
     # ── power ────────────────────────────────────────────────────────────
     IDLE_CHOICES = [(0, "Never"), (1, "1 minute"), (2, "2 minutes"), (5, "5 minutes"),
