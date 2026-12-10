@@ -60,9 +60,11 @@ wallpaper and the whole desktop recolours itself.
   windows; drag windows between them. 3-finger swipes switch workspaces.
 - **Desktop widgets:** clock, calendar and system stats on the wallpaper.
 - **Hotaru Update** (replaces cachy-update): an icon in the bar shows whether
-  updates are waiting; click for the list (repos, AUR, Flatpak), middle-click
+  updates are waiting; click for the list (repos, AUR, Flatpak, Hotaru), middle-click
   to update. The updater shows Arch news first and cleans up afterwards
   (orphans, `.pacnew` files, package cache, restart after a new kernel).
+  Hotaru updates itself in the same run: new commits in this repo are pulled,
+  your own settings and palette are kept, and the desktop reloads.
 - **Lock screen** with wallpaper, battery and what's playing; **media flyout**
   with cover art; **dropdown terminal** (`Super + ^`); clipboard history with
   image previews.

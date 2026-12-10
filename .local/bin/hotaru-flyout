@@ -1203,7 +1203,7 @@ class UpdatesPage(Page):
     title, icon = "Updates", "󰚰"
     footer = ("Update settings", (SETTINGS_APP, "--page", "updates"))
     TOOL = str(HOME / ".local/bin/hotaru-update")
-    SOURCES = (("repo", "REPOSITORIES", "󰏗"), ("aur", "AUR", "󰣇"), ("flatpak", "FLATPAK", "󰏖"))
+    SOURCES = (("repo", "REPOSITORIES", "󰏗"), ("aur", "AUR", "󰣇"), ("flatpak", "FLATPAK", "󰏖"), ("hotaru", "HOTARU", "󰜘"))
 
     def __init__(self, fly):
         self.header_count = label("", "title", ellipsize=False)

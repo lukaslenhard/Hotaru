@@ -1563,11 +1563,11 @@ class HotaruWindow(Adw.ApplicationWindow):
             st = json.loads(sh(tool, "json") or "{}")
         except ValueError:
             st = {}
-        n = sum(len(st.get(k, [])) for k in ("repo", "aur", "flatpak"))
+        n = sum(len(st.get(k, [])) for k in ("repo", "aur", "flatpak", "hotaru"))
         g = Adw.PreferencesGroup(title="Hotaru Update",
                                  description="The icon in the bar shows the state; click it for the list.")
         g.add(self.launch_row(f"Update now ({n} available)" if n else "Open the updater",
-                              "Shows Arch news, updates repos, AUR and Flatpak, then cleans up",
+                              "Shows Arch news, updates repos, AUR, Flatpak and Hotaru, then cleans up",
                               [tool], "software-update-available-symbolic"))
         g.add(self.launch_row("Check now", "Also: right-click the icon in the bar",
                               [tool, "check"], "view-refresh-symbolic"))
@@ -1581,6 +1581,8 @@ class HotaruWindow(Adw.ApplicationWindow):
                             "Via " + ("paru" if shutil.which("paru") else "yay" if shutil.which("yay")
                                       else "an AUR helper (none installed)")))
         g.add(self.d_switch("updates.flatpak", True, "Include Flatpak apps"))
+        g.add(self.d_switch("updates.hotaru", True, "Include Hotaru updates",
+                            "New Hotaru files from your dotfiles repo on GitHub; your settings and palette stay as they are"))
         page.add(g)
         return page
 

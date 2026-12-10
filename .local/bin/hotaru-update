@@ -2,26 +2,54 @@
 # hotaru-update 蛍: update checker and updater (replaces cachy-update).
 #
 #   hotaru-update              open the updater in a terminal window
-#   hotaru-update check        look for updates now (repos, AUR, Flatpak); notify if new
+#   hotaru-update check        look for updates now (repos, AUR, Flatpak, Hotaru); notify if new
 #   hotaru-update check --due  the same, but only if the interval has passed (timer)
 #   hotaru-update status       JSON for the bar
 #   hotaru-update json         full state for the flyout
 #   hotaru-update apply        the interactive update itself (what the window runs)
 #
 # Settings (Hotaru Settings > Updates) in ~/.config/hotaru/desktop.json:
-#   "updates": { "hours": 1, "aur": true, "flatpak": true, "notify": true }
+#   "updates": { "hours": 1, "aur": true, "flatpak": true, "hotaru": true, "notify": true }
 # Checks run from hotaru-update.timer (systemd --user), in every session.
+#
+# Hotaru itself: its files live in the dotfiles repo (~/.dotfiles, work tree $HOME).
+# New commits on GitHub count as updates; applying them pulls the repo, keeps this
+# machine's own files (LOCAL_FILES), then regenerates the palette and reloads.
 set -uo pipefail
 
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/hotaru-update"
 DESK="$HOME/.config/hotaru/desktop.json"
+DOTFILES="$HOME/.dotfiles"
 mkdir -p "$STATE"
+# never prompt for SSH (the timer has no terminal); give up instead of hanging
+export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10"
+export GIT_TERMINAL_PROMPT=0
+
+# Per-machine files: your Hotaru settings, and what hotaru-theme generates from them.
+# On a Hotaru update your local version always wins (the palette is regenerated anyway).
+LOCAL_FILES=(
+    .config/hotaru/settings.json .config/hotaru/desktop.json .config/hotaru/hello.json
+    .config/kdeglobals .local/share/color-schemes/Hotaru.colors
+    .config/hypr/ember/colors.lua .config/hypr/hyprlock.conf
+    .config/waybar/colors.css .config/waybar/colors.jsonc .config/swaync/colors.css
+    .config/wlogout/colors.css .config/wlogout/icons.css .config/rofi/colors.rasi
+    .config/alacritty/colors.toml .config/gtk-3.0/colors.css .config/gtk-4.0/colors.css
+    .config/gtk-4.0/hotaru.css
+)
+# long-running Hotaru tools: restarted after an update that changed them
+DAEMONS=("hotaru-flyout --daemon" hotaru-daemon hotaru-widgets hotaru-gamemode)
 
 conf() { local v; v=$(jq -r ".updates.$1 // empty" "$DESK" 2>/dev/null); echo "${v:-$2}"; }
 bar()  { pkill -RTMIN+10 -x waybar 2>/dev/null || true; }
 aur_helper() { command -v paru || command -v yay || true; }
 reboot_needed() { [[ ! -f /usr/lib/modules/$(uname -r)/vmlinuz ]]; }
-count() { cat "$STATE"/{repo,aur,flatpak} 2>/dev/null | grep -c . ; }
+count() { cat "$STATE"/{repo,aur,flatpak,hotaru} 2>/dev/null | grep -c . ; }
+dot()  { git --git-dir="$DOTFILES" --work-tree="$HOME" "$@"; }
+is_local() { local f; for f in "${LOCAL_FILES[@]}"; do [[ $1 == "$f" ]] && return 0; done; return 1; }
+names() {  # what is pending, for the notification and the bar tooltip
+    grep -q . "$STATE/hotaru" 2>/dev/null && echo "Hotaru"
+    cat "$STATE"/{repo,aur,flatpak} 2>/dev/null | awk '{print $1}'
+}
 set_busy() { if [[ -n ${1:-} ]]; then echo "$1" > "$STATE/busy"; else rm -f "$STATE/busy"; fi; bar; }
 busy() {   # "checking" / "updating", ignoring leftovers of a crashed run
     [[ -f $STATE/busy ]] || return 1
@@ -39,7 +67,7 @@ check() {
     busy >/dev/null && exit 0
     set_busy "checking $$"
     trap 'set_busy ""' EXIT
-    local before; before=$(cat "$STATE"/{repo,aur,flatpak} 2>/dev/null | awk '{print $1, $NF}' | sort)
+    local before; before=$(cat "$STATE"/{repo,aur,flatpak,hotaru} 2>/dev/null | awk '{print $1, $NF}' | sort)
 
     local repo rc
     repo=$(checkupdates 2>/dev/null); rc=$?
@@ -60,16 +88,24 @@ check() {
         mv -f "$STATE/flatpak.new" "$STATE/flatpak"
     else : > "$STATE/flatpak"; fi
 
+    # Hotaru: commits on GitHub that this machine doesn't have yet ("hotaru/<sha> <subject>")
+    if [[ $(conf hotaru true) == true && -d $DOTFILES ]] && dot rev-parse -q --verify '@{upstream}' >/dev/null 2>&1; then
+        if timeout 40 git --git-dir="$DOTFILES" fetch -q 2>/dev/null; then
+            dot log --format='hotaru/%h %s' 'HEAD..@{upstream}' > "$STATE/hotaru.new" 2>/dev/null
+            mv -f "$STATE/hotaru.new" "$STATE/hotaru"
+        else echo "fetching the Hotaru repo failed, keeping the last result" >&2; fi
+    else : > "$STATE/hotaru"; fi
+
     date +%s > "$STATE/checked"
     local after n
-    after=$(cat "$STATE"/{repo,aur,flatpak} 2>/dev/null | awk '{print $1, $NF}' | sort)
+    after=$(cat "$STATE"/{repo,aur,flatpak,hotaru} 2>/dev/null | awk '{print $1, $NF}' | sort)
     n=$(count)
     if [[ $(conf notify true) == true ]] && (( n > 0 )) && [[ -n $(comm -13 <(echo "$before") <(echo "$after")) ]]; then
         setsid -f bash -c '
             a=$(notify-send -a "Hotaru Update" -i system-software-update -h string:x-canonical-private-synchronous:hotaru-update \
                 -A "update=Update now" -A "show=Show" "$1 update$2 available" "$3")
             case $a in update) exec "$0" ;; show) exec ~/.local/bin/hotaru-flyout-open updates ;; esac
-        ' "$0" "$n" "$( ((n == 1)) || echo s)" "$(cat "$STATE"/{repo,aur,flatpak} | awk '{print $1}' | head -6 | paste -sd ' ')" \
+        ' "$0" "$n" "$( ((n == 1)) || echo s)" "$(names | head -6 | paste -sd ' ')" \
             >/dev/null 2>&1
     fi
 }
@@ -87,8 +123,10 @@ status() {
         return
     fi
     if (( n > 0 )); then
-        tip=$(cat "$STATE"/{repo,aur,flatpak} 2>/dev/null | awk '{print $1}' | head -15 | paste -sd ',' | sed 's/,/\\n/g')
-        (( n > 15 )) && tip+="\\n… and $((n - 15)) more"
+        local shown; shown=$(names | head -15)
+        tip=$(paste -sd ',' <<< "$shown" | sed 's/,/\\n/g')
+        local more=$(( $(names | wc -l) - $(grep -c . <<< "$shown") ))
+        (( more > 0 )) && tip+="\\n… and $more more"
         printf '{"text": "󰚰", "class": "updates", "tooltip": "%d update%s\\n\\n%s\\n\\nclick: details  ·  middle: update now  ·  right: check again", "alt": "%d"}\n' \
             "$n" "$( ((n == 1)) || echo s)" "$tip" "$n"
     else
@@ -101,10 +139,12 @@ json() {
     jq -n --arg busy "$b" --argjson checked "$(cat "$STATE/checked" 2>/dev/null || echo 0)" \
         --argjson reboot "$(reboot_needed && echo true || echo false)" \
         --rawfile repo <(cat "$STATE/repo" 2>/dev/null) --rawfile aur <(cat "$STATE/aur" 2>/dev/null) \
-        --rawfile flatpak <(cat "$STATE/flatpak" 2>/dev/null) \
+        --rawfile flatpak <(cat "$STATE/flatpak" 2>/dev/null) --rawfile hotaru <(cat "$STATE/hotaru" 2>/dev/null) \
         'def parse: split("\n") | map(select(length > 0) | split(" ") | {name: .[0], old: (if length > 3 then .[1] else "" end), new: .[-1]});
+         def commits: split("\n") | map(select(length > 0) | capture("^hotaru/(?<sha>\\S+) ?(?<subject>.*)$")
+                      | {name: .subject, old: "", new: .sha});
          {busy: $busy, checked: $checked, reboot: $reboot,
-          repo: ($repo | parse), aur: ($aur | parse), flatpak: ($flatpak | parse)}'
+          repo: ($repo | parse), aur: ($aur | parse), flatpak: ($flatpak | parse), hotaru: ($hotaru | commits)}'
 }
 
 # ── apply (interactive) ──────────────────────────────────────────────────
@@ -147,9 +187,13 @@ apply() {
         step "Everything is up to date"
     else
         step "$n update$( ((n == 1)) || echo s)"
-        for src in repo aur flatpak; do
+        for src in repo aur flatpak hotaru; do
             [[ -s $STATE/$src ]] || continue
-            printf '\n  %s%s%s\n' "$B" "$(case $src in repo) echo Repositories;; aur) echo AUR;; flatpak) echo Flatpak;; esac)" "$X"
+            printf '\n  %s%s%s\n' "$B" "$(case $src in repo) echo Repositories;; aur) echo AUR;; flatpak) echo Flatpak;; hotaru) echo Hotaru;; esac)" "$X"
+            if [[ $src == hotaru ]]; then
+                sed -E "s#^hotaru/([^ ]+) ?(.*)#    \2  $D\1$X#" "$STATE/hotaru"
+                continue
+            fi
             awk -v d="$D" -v x="$X" '{ old = (NF > 3 ? $2 : ""); printf "    %-34s %s%s → %s%s\n", $1, d, old, $NF, x }' "$STATE/$src"
         done
         echo
@@ -169,6 +213,10 @@ apply() {
                 step "Flatpak"
                 flatpak update -y || failed=1
             fi
+            if [[ -s $STATE/hotaru ]]; then
+                step "Hotaru"
+                hotaru_update || failed=1
+            fi
             set_busy ""; trap - EXIT
             if [[ -n $failed ]]; then
                 printf '\n%sSomething went wrong, see above.%s\n' "$R" "$X"
@@ -183,6 +231,89 @@ apply() {
     bar
     echo
     read -rsn1 -p "$(printf '%sPress any key to close%s' "$D" "$X")"
+}
+
+# ── Hotaru: pull its own files from the dotfiles repo ────────────────────
+hotaru_update() {
+    local old; old=$(dot rev-parse HEAD) || return 1
+    if ! timeout 60 git --git-dir="$DOTFILES" fetch -q; then
+        printf '  %sCould not reach GitHub, skipped.%s\n' "$R" "$X"; return 1
+    fi
+    local up; up=$(dot rev-parse '@{upstream}') || return 1
+    if [[ $old == "$up" ]] || dot merge-base --is-ancestor "$up" HEAD; then
+        printf '  Already up to date.\n'; return 0
+    fi
+
+    # Your uncommitted edits to files the update also changes: per-machine files are
+    # set aside and put back afterwards; anything else stops the update.
+    local -a incoming keep=() clash=()
+    mapfile -t incoming < <(dot diff --name-only HEAD "$up")
+    local f
+    while IFS= read -r f; do
+        printf '%s\n' "${incoming[@]}" | grep -qxF -- "$f" || continue
+        if is_local "$f"; then keep+=("$f"); else clash+=("$f"); fi
+    done < <(dot diff --name-only HEAD)
+    if (( ${#clash[@]} )); then
+        printf '  %sYou changed these files, and the update changes them too:%s\n' "$R" "$X"
+        printf '    %s\n' "${clash[@]}"
+        printf '  %sKeep your version: commit it (dotfiles commit). Take the update: dotfiles checkout -- <file>.%s\n' "$D" "$X"
+        printf '  %sThen update again.%s\n' "$D" "$X"
+        return 1
+    fi
+
+    local park; park=$(mktemp -d)
+    # files the update adds that already exist here, untracked: back them up first
+    local saved="$STATE/replaced/$(date +%Y%m%d-%H%M%S)" moved=()
+    while IFS= read -r f; do
+        [[ -e $HOME/$f ]] && ! dot ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue
+        mkdir -p "$saved/$(dirname "$f")" && mv -- "$HOME/$f" "$saved/$f" && moved+=("$f")
+    done < <(dot diff --name-only --diff-filter=A HEAD "$up")
+    for f in "${keep[@]}"; do
+        mkdir -p "$park/$(dirname "$f")" && cp -a -- "$HOME/$f" "$park/$f" && dot checkout -q HEAD -- "$f"
+    done
+
+    local ok=""
+    if dot merge --ff-only -q "$up" 2>/dev/null; then ok=1
+    elif dot rebase -q --autostash "$up"; then ok=1   # this machine has its own unpushed commits
+    else dot rebase --abort 2>/dev/null; fi
+
+    for f in "${keep[@]}"; do cp -a -- "$park/$f" "$HOME/$f"; done
+    rm -rf "$park"
+    if [[ -z $ok ]]; then
+        for f in "${moved[@]}"; do [[ -e $HOME/$f ]] || mv -- "$saved/$f" "$HOME/$f"; done
+        printf '  %sThe update could not be applied; nothing was changed.%s\n' "$R" "$X"; return 1
+    fi
+
+    dot log --reverse --format="  $A•$X %s" "$old..HEAD"
+    (( ${#keep[@]} )) && printf '  %sKept your own version of: %s%s\n' "$D" "${keep[*]}" "$X"
+    (( ${#moved[@]} )) && printf '  %sYour previous copies of %s are in %s%s\n' "$D" "${moved[*]}" "$saved" "$X"
+    hotaru_reload "$old"
+}
+
+hotaru_reload() {   # make the new files take effect
+    local changed; changed=$(dot diff --name-only "$1" HEAD)
+    if grep -q '^\.config/systemd/user/' <<< "$changed"; then
+        systemctl --user daemon-reload
+    fi
+    local hook
+    for hook in "$HOME"/.config/hotaru/system/*.hook; do
+        [[ -f $hook ]] || continue
+        cmp -s "$hook" "/etc/pacman.d/hooks/$(basename "$hook")" && continue
+        printf '  Installing the updated pacman hook %s\n' "$(basename "$hook")"
+        sudo install -Dm644 "$hook" "/etc/pacman.d/hooks/$(basename "$hook")"
+    done
+    # palette + Hyprland, bar and notification reload
+    "$HOME/.local/bin/hotaru-theme" apply >/dev/null 2>&1 ||
+        printf '  %shotaru-theme apply failed; run it by hand to see why.%s\n' "$R" "$X"
+    local d bin
+    for d in "${DAEMONS[@]}"; do
+        bin=${d%% *}
+        grep -qxF ".local/bin/$bin" <<< "$changed" || continue
+        pkill -f "$HOME/.local/bin/$bin" 2>/dev/null || continue   # only restart what was running
+        sleep 0.3
+        setsid -f bash -c "exec \$HOME/.local/bin/$d" >/dev/null 2>&1
+        printf '  Restarted %s\n' "$bin"
+    done
 }
 
 aftercare() {
