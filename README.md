@@ -124,7 +124,7 @@ tracked: `hotaru-theme apply` writes them.
 On a fresh CachyOS (or Arch) install:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lukaslenhard/dotfiles/main/.local/bin/hotaru-install | bash
+curl -fsSL https://raw.githubusercontent.com/lukaslenhard/Hotaru/main/.local/bin/hotaru-install | bash
 ```
 
 It installs the packages, checks out the dotfiles, sets up the charge-limit

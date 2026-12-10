@@ -34,7 +34,7 @@ APP_ID = "dev.hotaru.Hello"
 STATE = HOME / ".config" / "hotaru" / "hello.json"
 SETTINGS_BIN = str(BIN / "hotaru-settings")
 TERM_CLASS = "dev.hotaru.hello-term"
-REPO_URL = "https://github.com/lukaslenhard/dotfiles"
+REPO_URL = "https://github.com/lukaslenhard/Hotaru"
 
 # ── catalogue ─────────────────────────────────────────────────────────────
 # (package, name, description, icon). Only packages from the official / CachyOS

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # hotaru-install 蛍: set up Hotaru on a fresh CachyOS / Arch install.
 #
-#   curl -fsSL https://raw.githubusercontent.com/lukaslenhard/dotfiles/main/.local/bin/hotaru-install | bash
+#   curl -fsSL https://raw.githubusercontent.com/lukaslenhard/Hotaru/main/.local/bin/hotaru-install | bash
 #   hotaru-install            (again later: safe to re-run, only does what's missing)
 #
 # Steps: packages → dotfiles (bare repo in ~/.dotfiles, $HOME as work tree) →
@@ -9,7 +9,7 @@
 # hotaru-theme apply. Asks for your sudo password once.
 set -euo pipefail
 
-REPO=${HOTARU_REPO:-https://github.com/lukaslenhard/dotfiles.git}
+REPO=${HOTARU_REPO:-https://github.com/lukaslenhard/Hotaru.git}
 DOT="$HOME/.dotfiles"
 
 say()  { printf '\n\033[1;33m蛍 %s\033[0m\n' "$*"; }
