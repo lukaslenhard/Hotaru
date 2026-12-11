@@ -317,7 +317,7 @@ class HelloWindow(Adw.ApplicationWindow):
             btn.connect("clicked", lambda _b: launch([str(LIVE_INSTALLER)]))
             gi.add(btn)
             gi.add(Gtk.Label(label="You are trying Hotaru from the USB stick. Nothing is changed "
-                                   "on this computer until you install. Needs internet.",
+                                   "on this computer until you install. No internet needed.",
                              wrap=True, justify=Gtk.Justification.CENTER, margin_top=8,
                              css_classes=["dim-label"]))
             page.add(gi)
