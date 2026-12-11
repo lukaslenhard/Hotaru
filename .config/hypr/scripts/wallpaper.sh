@@ -14,7 +14,9 @@ if [[ -z ${WALLDIR:-} ]]; then
 fi
 STATE="${XDG_CACHE_HOME:-$HOME/.cache}/ember/wallpaper"
 DEFAULT="$HOME/Pictures/Wallpapers/wallhaven-yq2z7x_3840x2160.png"
-[[ -f $DEFAULT ]] || DEFAULT="$(find -L "$WALLDIR" -maxdepth 1 -type f \( -iname "*.png" -o -iname "*.jpg" \) | sort | head -1)"
+# fresh installs: the bundled Hotaru set (firefly-meadow first), else the first image found
+[[ -f $DEFAULT ]] || DEFAULT="$WALLDIR/Hotaru/firefly-meadow.jpg"
+[[ -f $DEFAULT ]] || DEFAULT="$(find -L "$WALLDIR" -maxdepth 2 -type f \( -iname "*.png" -o -iname "*.jpg" \) | sort | head -1)"
 mkdir -p "$(dirname "$STATE")"
 
 # wait for the daemon on login
@@ -33,7 +35,9 @@ apply() {
 list() { find -L "$WALLDIR" -path '*/.*' -prune -o -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' -o -iname '*.gif' \) -print; }
 
 case "${1:-restore}" in
-    restore) apply "$(cat "$STATE" 2>/dev/null || echo "$DEFAULT")" restore ;;
+    restore)
+        # first login (no saved wallpaper yet): set the default and build the palette from it
+        if [[ -s $STATE ]]; then apply "$(cat "$STATE")" restore; else apply "$DEFAULT"; fi ;;
     random)  apply "$(list | shuf -n1)" ;;
     pick)
         mapfile -t files < <(list | sort)
