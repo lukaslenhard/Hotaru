@@ -33,6 +33,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402  (versions set 
 APP_ID = "dev.hotaru.Hello"
 STATE = HOME / ".config" / "hotaru" / "hello.json"
 SETTINGS_BIN = str(BIN / "hotaru-settings")
+LIVE_INSTALLER = Path("/usr/local/bin/hotaru-installer")   # only on the Hotaru live ISO
 TERM_CLASS = "dev.hotaru.hello-term"
 REPO_URL = "https://github.com/lukaslenhard/hotaru"
 
@@ -307,6 +308,19 @@ class HelloWindow(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup()
         g.add(hero)
         page.add(g)
+
+        # live ISO: installing comes first
+        if LIVE_INSTALLER.exists():
+            gi = Adw.PreferencesGroup()
+            btn = Gtk.Button(label="Install Hotaru", halign=Gtk.Align.CENTER,
+                             css_classes=["pill", "suggested-action"])
+            btn.connect("clicked", lambda _b: launch([str(LIVE_INSTALLER)]))
+            gi.add(btn)
+            gi.add(Gtk.Label(label="You are trying Hotaru from the USB stick. Nothing is changed "
+                                   "on this computer until you install. Needs internet.",
+                             wrap=True, justify=Gtk.Justification.CENTER, margin_top=8,
+                             css_classes=["dim-label"]))
+            page.add(gi)
 
         # quick actions
         ga = Adw.PreferencesGroup(title="Jump in")
