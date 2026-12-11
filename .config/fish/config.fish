@@ -1,4 +1,5 @@
-source /usr/share/cachyos-fish-config/cachyos-config.fish
+# CachyOS defaults (aliases, done notifications), when cachyos-fish-config is installed
+test -f /usr/share/cachyos-fish-config/cachyos-config.fish; and source /usr/share/cachyos-fish-config/cachyos-config.fish
 
 # Hotaru: greeting = one fastfetch (shared with the resize handler in conf.d)
 function fish_greeting
