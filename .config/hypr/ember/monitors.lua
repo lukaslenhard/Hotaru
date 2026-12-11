@@ -1,29 +1,11 @@
--- Mirrors the Plasma layout: 1080p side monitor on the left, 1440p main on the right.
-hl.monitor({
-    output   = "DP-3",
-    mode     = "2560x1440@359.98",
-    position = "1920x0",
-    scale    = 1,
-    -- HDR is on in Plasma. Hyprland's HDR is still young; uncomment to try it:
-    -- cm = "hdr", bitdepth = 10,
-})
-
-hl.monitor({
-    output   = "DP-2",
-    mode     = "1920x1080@239.76",
-    position = "0x0",
-    scale    = 1,
-})
-
--- Anything else that gets plugged in
+-- Every screen at its preferred mode, laid out left to right, scaled automatically.
+-- Hotaru Settings > Displays writes per-screen choices on top of this (ember/user.lua).
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
 
--- Workspaces 1-5 on the main screen, 6-10 on the side screen
-for i = 1, 10 do
-    hl.workspace_rule({
-        workspace  = tostring(i),
-        monitor    = (i <= 5) and "DP-3" or "DP-2",
-        default    = (i == 1 or i == 6),
-        persistent = (i <= 5),
-    })
+-- A machine's own fixed layout, if it has one: ember/monitors-<hostname>.lua
+local f = io.open("/etc/hostname", "r")
+if f then
+    local host = (f:read("*l") or ""):gsub("%s+", "")
+    f:close()
+    if host ~= "" then pcall(require, "ember.monitors-" .. host) end
 end

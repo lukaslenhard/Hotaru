@@ -3,7 +3,9 @@
 # main monitor instead of the first one listed (the side monitor DP-2).
 # Hotplug events (monitor OSD changes like FreeSync, input switch, wake) reset the
 # primary, so set it again whenever a monitor is added.
-OUT=DP-3
+# set per machine in hypr/ember/monitors-<hostname>.lua; nothing to do without it
+OUT=${XWAYLAND_PRIMARY:-}
+[[ -n $OUT ]] || exit 0
 
 set_primary() {
     for i in $(seq 20); do
