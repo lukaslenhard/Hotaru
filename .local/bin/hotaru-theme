@@ -7,6 +7,7 @@ and writes it to every themed app, then reloads what's running.
 
     hotaru-theme apply              regenerate from ~/.config/hotaru/settings.json
     hotaru-theme apply --wallpaper  same, but only if "colours from wallpaper" is on
+    hotaru-theme apply --no-reload  write the files only (first login: nothing runs yet)
                                     (used by wallpaper.sh after a wallpaper change)
     hotaru-theme palette            print the current palette as JSON
     hotaru-theme presets            list preset names
@@ -889,7 +890,7 @@ def write_btop(p):
     write(conf, "\n".join(lines) + "\n")
 
 
-def apply(pal):
+def apply(pal, reload=True):
     write(CFG / "hypr" / "ember" / "colors.lua", lua(pal))
     for app in ("waybar", "swaync", "wlogout"):
         write(CFG / app / "colors.css", gtk_css(pal))
@@ -914,7 +915,8 @@ def apply(pal):
         subprocess.run([str(Path.home() / ".local/bin/hotaru-terminal"), "apply"], timeout=20)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"hotaru-theme: terminal colours failed ({e})", file=sys.stderr)
-    reload_running()
+    if reload:
+        reload_running()
 
 
 def reload_running():
@@ -945,7 +947,7 @@ def main(argv):
                 pass
             return 0
         pal = build_palette(s)
-        apply(pal)
+        apply(pal, reload="--no-reload" not in argv)
         print(f"hotaru-theme: applied {pal['label']} ({pal['source']}), accent #{pal['ember']}")
     elif cmd == "palette":
         print(json.dumps(build_palette(s), indent=2))
