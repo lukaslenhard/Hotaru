@@ -1,0 +1,828 @@
+#!/usr/bin/env python3
+"""hotaru-wallpaper 蛍: an animated wallpaper picker (SUPER+SHIFT+W).
+
+A 3D cover-flow carousel of the wallpaper folder over a blurred preview
+of the one in focus. wallpaper.sh does the setting (and the recolour);
+this only chooses.
+
+    ← → / h l / wheel / drag   browse            Enter / click centre   apply
+    PgUp PgDn / Home End       jump              Ctrl+R / Tab           spin to a random one
+    type                       filter by name    Esc                    clear filter / close
+Run it again to close it.
+
+    hotaru-wallpaper [--current FILE] FILE...    (wallpaper.sh pick passes the list)
+"""
+import os
+import sys
+
+# gtk4-layer-shell must be loaded before libwayland-client
+_LS = "/usr/lib/libgtk4-layer-shell.so"
+if os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):
+    os.environ["LD_PRELOAD"] = f"{_LS} {os.environ.get('LD_PRELOAD', '')}".strip()
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import math  # noqa: E402
+import random  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+import warnings  # noqa: E402
+from collections import OrderedDict  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import gi  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gsk", "4.0")
+gi.require_version("Graphene", "1.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Graphene, Gsk, Gtk  # noqa: E402
+from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+
+HOME = Path.home()
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
+PALETTE = CACHE / "hotaru" / "palette.json"
+WALL_STATE = CACHE / "ember" / "wallpaper"
+THUMBS = CACHE / "ember" / "wallpaper-thumbs"
+WALLPAPER_SH = str(HOME / ".config" / "hypr" / "scripts" / "wallpaper.sh")
+APP_ID = "dev.hotaru.Wallpaper"
+warnings.filterwarnings("ignore", category=DeprecationWarning)   # Texture.new_for_pixbuf
+EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+HIRES_W = 1600            # width the focused card is decoded at (thumbnails are 480)
+HIRES_KEEP = 10           # decoded full-size images kept around
+
+INTRO_MS = 650
+OUTRO_MS = 480
+CLOSE_MS = 220
+
+
+# ── helpers ──────────────────────────────────────────────────────────────
+def palette():
+    p = {"base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "overlay": "26242c",
+         "text": "e6dfcb", "subtext": "8a8372", "ember": "d0a06a", "gold": "e0b050"}
+    try:
+        p.update(json.loads(PALETTE.read_text()))
+    except (OSError, ValueError):
+        pass
+    return p
+
+
+def rgba(hexstr, alpha=1.0):
+    c = Gdk.RGBA()
+    c.parse("#" + hexstr.lstrip("#"))
+    c.alpha = alpha
+    return c
+
+
+def css(p):
+    def a(h, alpha):
+        return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
+    return f"""
+    window.wallpicker {{ background: transparent; }}
+    * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; color: #{p['text']}; }}
+    .backdrop {{ filter: blur(28px) saturate(1.25); }}
+    .shade {{ background: radial-gradient(ellipse at 50% 45%, {a(p['base'], 0.35)} 0%,
+                                          {a(p['base'], 0.72)} 60%, {a(p['base'], 0.94)} 100%); }}
+    .title {{ font-size: 10pt; font-weight: 800; letter-spacing: 6px; color: #{p['ember']}; }}
+    .search {{ font-size: 10.5pt; padding: 4px 14px; border-radius: 99px;
+               background: {a(p['ember'], 0.16)}; border: 1px solid {a(p['ember'], 0.45)}; }}
+    .name {{ font-size: 22pt; font-weight: 800; letter-spacing: 0.5px; }}
+    .meta {{ font-size: 10pt; color: #{p['subtext']}; letter-spacing: 1px; }}
+    .badge {{ font-size: 8pt; font-weight: 800; letter-spacing: 2px; padding: 2px 10px;
+              border-radius: 99px; color: #{p['base']}; background: #{p['ember']}; }}
+    .hint {{ color: {a(p['text'], 0.45)}; font-size: 9pt; letter-spacing: 0.5px; }}
+    .key {{ color: #{p['text']}; font-weight: 700; padding: 1px 7px; border-radius: 6px;
+            background: {a(p['text'], 0.08)}; border: 1px solid {a(p['text'], 0.12)}; }}
+    """
+
+
+# PyGObject frees a temporary struct once .init() returns, so keep the object
+def R(x, y, w, h):
+    r = Graphene.Rect()
+    r.init(x, y, w, h)
+    return r
+
+
+def P(x, y):
+    p = Graphene.Point()
+    p.init(x, y)
+    return p
+
+
+def RR(rect, radius):
+    r = Gsk.RoundedRect()
+    r.init_from_rect(rect, radius)
+    return r
+
+
+Y_AXIS = Graphene.Vec3()
+Y_AXIS.init(0, 1, 0)
+
+
+def thumb_of(path):
+    """Same cache key as wallpaper.sh: md5 of the path."""
+    return THUMBS / (hashlib.md5(path.encode()).hexdigest() + ".jpg")
+
+
+def pretty(path):
+    stem = Path(path).stem
+    stem = re.sub(r"[_-]?\d{3,5}x\d{3,5}$", "", stem)                   # _3840x2160
+    stem = re.sub(r"-?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", "", stem)  # trailing uuid
+    stem = re.sub(r"[-_]+", " ", stem).strip()
+    return stem[:1].upper() + stem[1:] if stem else Path(path).name
+
+
+def wall_dir():
+    for d in (HOME / "Pictures" / "Wallpapers",):
+        if d.is_dir():
+            return d
+    pics = subprocess.run(["xdg-user-dir", "PICTURES"], capture_output=True, text=True).stdout.strip()
+    for d in (Path(pics) / "Wallpaper", Path(pics) / "Wallpapers"):
+        if pics and d.is_dir():
+            return d
+    return HOME / "Pictures" / "Wallpapers"
+
+
+def scan(d):
+    out = []
+    for root, dirs, files in os.walk(d, followlinks=True):
+        dirs[:] = [x for x in dirs if not x.startswith(".")]
+        out += [os.path.join(root, f) for f in files if Path(f).suffix.lower() in EXTS]
+    return sorted(out)
+
+
+def hypr(*args):
+    try:
+        return json.loads(subprocess.run(["hyprctl", *args, "-j"], capture_output=True,
+                                         text=True, timeout=3).stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+
+
+def ease_out(t):           # expo-ish, matches the compositor's emberOut feel
+    t = min(1.0, max(0.0, t))
+    return 1 - (1 - t) ** 4
+
+
+def ease_in(t):
+    t = min(1.0, max(0.0, t))
+    return t * t * t
+
+
+def ease_back(t):          # slight overshoot
+    t = min(1.0, max(0.0, t))
+    c = 1.4
+    return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2
+
+
+class Item:
+    __slots__ = ("path", "name", "folder", "size", "thumb", "hires")
+
+    def __init__(self, path, root):
+        self.path = path
+        self.name = pretty(path)
+        rel = Path(path).parent.relative_to(root) if path.startswith(str(root)) else Path(path).parent
+        self.folder = "" if str(rel) == "." else str(rel)
+        self.size = None
+        self.thumb = None
+        self.hires = None
+
+
+# ── the carousel ─────────────────────────────────────────────────────────
+class Carousel(Gtk.Widget):
+    """Cover flow, drawn by hand so every card can tilt in 3D."""
+
+    def __init__(self, picker):
+        super().__init__(hexpand=True, vexpand=True, focusable=False)
+        self.picker = picker
+        self.p = picker.pal
+        self.items = []
+        self.pos = 0.0           # animated position (index, fractional)
+        self.vel = 0.0
+        self.target = 0
+        self.dragging = False
+        self.t0 = None           # intro start
+        self.out = None          # (start_time, kind) when leaving
+        self.sheen = None        # start of the light sweep over the focused card
+        self.pulse = 0.0
+        self.last = None
+        self.add_tick_callback(self.tick)
+        self.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+
+        click = Gtk.GestureClick()
+        click.connect("released", self.on_click)
+        self.add_controller(click)
+
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", self.on_drag_begin)
+        drag.connect("drag-update", self.on_drag_update)
+        drag.connect("drag-end", self.on_drag_end)
+        self.add_controller(drag)
+        self.drag_from = 0.0
+        self.drag_moved = False
+        self.drag_hist = []
+
+        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+        scroll.connect("scroll", self.on_scroll)
+        self.add_controller(scroll)
+        self.scroll_acc = 0.0
+
+    # geometry ----------------------------------------------------------
+    def card_size(self):
+        w, h = self.get_width(), self.get_height()
+        ch = min(h * 0.60, w * 0.40 * 9 / 16)
+        return ch * 16 / 9, ch
+
+    def layout(self, d):
+        """x offset, scale, y-rotation (deg), opacity for a card d slots from the centre."""
+        cw, _ = self.card_size()
+        a = abs(d)
+        sgn = 1 if d >= 0 else -1
+        near = min(a, 1.0)
+        far = max(a - 1.0, 0.0)
+        x = sgn * (near * cw * 0.66 + far * cw * 0.24)
+        s = 1.0 - 0.26 * near - 0.05 * far
+        rot = -sgn * 52 * near ** 0.8
+        op = max(0.0, 1.0 - 0.10 * near - 0.22 * far)
+        return x, s, rot, op
+
+    # animation ---------------------------------------------------------
+    def tick(self, _w, clock):
+        now = clock.get_frame_time() / 1e6
+        if self.t0 is None:
+            self.t0 = now
+        dt = min(1 / 30, now - self.last) if self.last else 1 / 60
+        self.last = now
+        if not self.dragging:
+            # critically damped spring towards the target
+            w0 = 13.0
+            acc = w0 * w0 * (self.target - self.pos) - 2 * w0 * self.vel
+            self.vel += acc * dt
+            self.pos += self.vel * dt
+            if abs(self.target - self.pos) < 1e-3 and abs(self.vel) < 1e-3:
+                self.pos, self.vel = float(self.target), 0.0
+        self.pulse = (math.sin(now * 2.2) + 1) / 2
+        self.picker.on_frame(now)
+        self.queue_draw()
+        return GLib.SOURCE_CONTINUE
+
+    def now(self):
+        clock = self.get_frame_clock()
+        return clock.get_frame_time() / 1e6 if clock else 0.0
+
+    def go(self, i, wrap=False):
+        if not self.items:
+            return
+        n = len(self.items)
+        i = i % n if wrap else max(0, min(n - 1, i))
+        if i != self.target:
+            self.target = i
+            self.sheen = self.now() + 0.18
+            self.picker.on_select(i)
+
+    # drawing -----------------------------------------------------------
+    def do_snapshot(self, snap):
+        if not self.items or self.t0 is None:
+            return
+        w, h = self.get_width(), self.get_height()
+        cw, ch = self.card_size()
+        cy = h * 0.46
+        now = self.now()
+        el = now - self.t0
+        out_t = (now - self.out[0]) if self.out else None
+
+        first, last_i = int(math.floor(self.pos)) - 6, int(math.ceil(self.pos)) + 6
+        order = [i for i in range(max(0, first), min(len(self.items), last_i + 1))]
+        order.sort(key=lambda i: -abs(i - self.pos))
+        for i in order:
+            d = i - self.pos
+            x, s, rot, op = self.layout(d)
+            if op <= 0.01:
+                continue
+            ty = 0.0
+            # intro: cards rise in, staggered outward from the centre
+            delay = abs(i - self.target) * 0.055
+            k = (el - delay) / (INTRO_MS / 1000)
+            if k < 1:
+                e = ease_back(k) if k > 0 else 0.0
+                ty += (1 - e) * h * 0.35
+                op *= ease_out(k * 1.4) if k > 0 else 0.0
+                s *= 0.85 + 0.15 * min(1.0, e)
+                rot += (1 - min(1.0, e)) * (-30 if d < 0 else 30)
+            # outro
+            if out_t is not None:
+                kind = self.out[1]
+                if kind == "apply":
+                    k = out_t / (OUTRO_MS / 1000)
+                    if i == self.target:
+                        s *= 1 + 0.30 * ease_out(k)
+                        op *= 1 - ease_in(k)
+                    else:
+                        x += (1 if d >= 0 else -1) * w * 0.5 * ease_in(k)
+                        op *= 1 - ease_out(k * 1.6)
+                else:
+                    k = out_t / (CLOSE_MS / 1000)
+                    ty += h * 0.25 * ease_in(k)
+                    op *= 1 - ease_out(k)
+            if op <= 0.01:
+                continue
+            self.draw_card(snap, self.items[i], w / 2 + x, cy + ty, s, rot, op, cw, ch,
+                           focus=max(0.0, 1 - abs(d)), current=self.items[i].path == self.picker.current)
+        self.draw_scrub(snap, w, h)
+
+    def draw_card(self, snap, it, cx, cy, s, rot, op, cw, ch, focus, current):
+        p = self.p
+        tex = it.hires if (it.hires and focus > 0.3) else it.thumb
+        rect = R(-cw / 2, -ch / 2, cw, ch)
+        rr = RR(rect, 18)
+
+        snap.save()
+        snap.translate(P(cx, cy))
+        snap.perspective(1100)
+        snap.rotate_3d(rot, Y_AXIS)
+        snap.scale(s, s)
+        snap.push_opacity(op)
+
+        # glow behind the focused card, gently breathing
+        if focus > 0.02:
+            glow = rgba(p["ember"], 0.30 * focus + 0.10 * focus * self.pulse)
+            snap.append_outset_shadow(rr, glow, 0, 0, 2, 70)
+        snap.append_outset_shadow(rr, rgba("000000", 0.55), 0, 18, 0, 40)
+
+        # reflection on the "floor"
+        gap = 14
+        snap.save()
+        snap.translate(P(0, ch + gap))
+        snap.scale(1, -1)
+        snap.push_mask(Gsk.MaskMode.ALPHA)
+        snap.append_linear_gradient(rect, P(0, ch / 2),
+                                    P(0, ch / 2 - ch * 0.42),
+                                    [self.stop(0, rgba("000000", 0.22)), self.stop(1, rgba("000000", 0))])
+        snap.pop()
+        snap.push_rounded_clip(rr)
+        self.append_cover(snap, tex, cw, ch)
+        snap.pop()
+        snap.pop()
+        snap.restore()
+
+        # the card
+        snap.push_rounded_clip(rr)
+        self.append_cover(snap, tex, cw, ch)
+        # dim the ones on the side
+        if focus < 1:
+            snap.append_color(rgba(p["base"], 0.45 * (1 - focus)), rect)
+        # light sweep after landing on a card
+        if self.sheen is not None and focus > 0.5:
+            t = (self.now() - self.sheen) / 0.9
+            if 0 <= t <= 1:
+                c = -0.1 + 1.2 * ease_out(t)
+                if 0.0 < c < 1.0:
+                    stops = [self.stop(max(0.0, c - 0.14), rgba("ffffff", 0)),
+                             self.stop(c, rgba("ffffff", 0.22 * focus)),
+                             self.stop(min(1.0, c + 0.14), rgba("ffffff", 0))]
+                    snap.append_linear_gradient(rect, P(-cw / 2, -ch / 2),
+                                                P(cw / 2, ch / 2), stops)
+        snap.pop()
+
+        # rim: accent on the focused one, a hairline on the rest
+        rim = rgba(p["ember"], 0.95 * focus) if focus > 0.05 else rgba(p["text"], 0.10)
+        width = 1 + 1.5 * focus
+        snap.append_border(rr, [width] * 4, [rim] * 4)
+
+        # the one that's on the desktop right now
+        if current:
+            dot = RR(R(cw / 2 - 30, -ch / 2 + 18, 12, 12), 6)
+            snap.append_outset_shadow(dot, rgba(p["ember"], 0.9), 0, 0, 1, 10)
+            snap.push_rounded_clip(dot)
+            snap.append_color(rgba(p["ember"]), dot.bounds)
+            snap.pop()
+
+        snap.pop()
+        snap.restore()
+
+    @staticmethod
+    def stop(off, color):
+        s = Gsk.ColorStop()
+        s.offset = off
+        s.color = color
+        return s
+
+    @staticmethod
+    def append_cover(snap, tex, cw, ch):
+        if tex is None:
+            return
+        tw, th = tex.get_width(), tex.get_height()
+        if tw / th > cw / ch:
+            dw, dh = ch * tw / th, ch
+        else:
+            dw, dh = cw, cw * th / tw
+        snap.append_scaled_texture(tex, Gsk.ScalingFilter.TRILINEAR,
+                                   R(-dw / 2, -dh / 2, dw, dh))
+
+    def draw_scrub(self, snap, w, h):
+        n = len(self.items)
+        if n < 2:
+            return
+        el = self.now() - self.t0
+        a = ease_out((el - 0.25) / 0.5)
+        if self.out:
+            a *= 1 - ease_out((self.now() - self.out[0]) / 0.2)
+        if a <= 0:
+            return
+        tw = min(420, w * 0.28)
+        x0, y = (w - tw) / 2, h - 26
+        track = RR(R(x0, y, tw, 4), 2)
+        snap.push_opacity(a)
+        snap.push_rounded_clip(track)
+        snap.append_color(rgba(self.p["text"], 0.12), track.bounds)
+        snap.pop()
+        kw = max(26, tw / n)
+        kx = x0 + (tw - kw) * (self.pos / (n - 1))
+        knob = RR(R(kx, y - 1, kw, 6), 3)
+        snap.append_outset_shadow(knob, rgba(self.p["ember"], 0.7), 0, 0, 0, 10)
+        snap.push_rounded_clip(knob)
+        snap.append_color(rgba(self.p["ember"]), knob.bounds)
+        snap.pop()
+        snap.pop()
+
+    # input -------------------------------------------------------------
+    def hit(self, x, y):
+        """Card under the pointer, nearest (topmost) first."""
+        w, h = self.get_width(), self.get_height()
+        cw, ch = self.card_size()
+        for i in sorted(range(len(self.items)), key=lambda i: abs(i - self.pos)):
+            dx, s, rot, _ = self.layout(i - self.pos)
+            half_w = cw * s * max(0.35, math.cos(math.radians(rot))) / 2
+            if abs(x - (w / 2 + dx)) <= half_w and abs(y - h * 0.46) <= ch * s / 2:
+                return i
+        return None
+
+    def on_click(self, g, _n, x, y):
+        if self.drag_moved or self.out:
+            return
+        i = self.hit(x, y)
+        if i is None:
+            self.picker.dismiss()
+        elif i == self.target and abs(self.pos - self.target) < 0.35:
+            self.picker.apply()
+        else:
+            self.go(i)
+
+    def on_drag_begin(self, _g, _x, _y):
+        self.drag_from = self.pos
+        self.drag_moved = False
+        self.drag_hist = [(self.now(), self.pos)]
+
+    def on_drag_update(self, _g, dx, _dy):
+        if abs(dx) > 6:
+            self.drag_moved = True
+            self.dragging = True
+        if self.dragging:
+            cw, _ = self.card_size()
+            n = len(self.items)
+            self.pos = max(-0.4, min(n - 0.6, self.drag_from - dx / (cw * 0.40)))
+            self.vel = 0
+            self.drag_hist = (self.drag_hist + [(self.now(), self.pos)])[-5:]
+
+    def on_drag_end(self, _g, _dx, _dy):
+        if not self.dragging:
+            return
+        self.dragging = False
+        (t0, p0), (t1, p1) = self.drag_hist[0], self.drag_hist[-1]
+        v = (p1 - p0) / (t1 - t0) if t1 > t0 else 0.0
+        self.vel = v
+        self.go(int(round(self.pos + v * 0.18)))
+        GLib.timeout_add(50, lambda: setattr(self, "drag_moved", False) or False)
+
+    def on_scroll(self, _c, dx, dy):
+        delta = dx if abs(dx) > abs(dy) else dy
+        self.scroll_acc += delta
+        steps = int(self.scroll_acc)
+        if steps:
+            self.scroll_acc -= steps
+            self.go(self.target + steps)
+        return True
+
+
+# ── the window ───────────────────────────────────────────────────────────
+class Picker(Gtk.ApplicationWindow):
+    def __init__(self, app, files, current):
+        super().__init__(application=app, decorated=False, css_classes=["wallpicker"])
+        LS.init_for_window(self)
+        LS.set_layer(self, LS.Layer.OVERLAY)
+        LS.set_namespace(self, "hotaru-wallpaper")
+        LS.set_keyboard_mode(self, LS.KeyboardMode.EXCLUSIVE)
+        LS.set_exclusive_zone(self, -1)
+        for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+            LS.set_anchor(self, e, True)
+        mons = hypr("monitors")
+        mon = next((m for m in mons if m.get("focused")), None)
+        if mon:
+            for m in Gdk.Display.get_default().get_monitors():
+                if m.get_connector() == mon["name"]:
+                    LS.set_monitor(self, m)
+
+        self.pal = palette()
+        self.current = current
+        root = wall_dir()
+        self.all = [Item(f, root) for f in files]
+        self.query = ""
+        self.pool = ThreadPoolExecutor(max_workers=2)
+        self.hires = OrderedDict()
+        self.pending = set()
+        self.settle_at = None
+        self.backdrop_for = None
+        self.closing = False
+        self.fade_label = None
+
+        self.load_thumbs()
+        self.build()
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_key)
+        self.add_controller(keys)
+
+        self.refilter(keep=current)
+
+    # ui ----------------------------------------------------------------
+    def build(self):
+        over = Gtk.Overlay()
+        self.back = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
+                              transition_duration=550, css_classes=["backdrop"], opacity=0)
+        self.back_pics = [Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True) for _ in range(2)]
+        for i, pic in enumerate(self.back_pics):
+            self.back.add_named(pic, str(i))
+        over.set_child(self.back)
+        self.shade = Gtk.Box(css_classes=["shade"], opacity=0)
+        over.add_overlay(self.shade)
+
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        over.add_overlay(col)
+
+        head = Gtk.Box(spacing=14, halign=Gtk.Align.CENTER, margin_top=54)
+        head.append(Gtk.Label(label="WALLPAPER", css_classes=["title"]))
+        self.search = Gtk.Label(css_classes=["search"], visible=False)
+        head.append(self.search)
+        self.head = head
+        col.append(head)
+
+        self.car = Carousel(self)
+        col.append(self.car)
+
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, halign=Gtk.Align.CENTER,
+                       margin_bottom=18)
+        self.names = Gtk.Stack(transition_duration=320, hhomogeneous=False, interpolate_size=True)
+        self.name_labels = [Gtk.Label(css_classes=["name"], ellipsize=3, max_width_chars=48) for _ in range(2)]
+        for i, lab in enumerate(self.name_labels):
+            self.names.add_named(lab, str(i))
+        info.append(self.names)
+        metarow = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
+        self.meta = Gtk.Label(css_classes=["meta"])
+        self.badge = Gtk.Label(label="ON DESKTOP", css_classes=["badge"], visible=False)
+        metarow.append(self.meta)
+        metarow.append(self.badge)
+        info.append(metarow)
+        self.info = info
+        col.append(info)
+
+        hint = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, margin_bottom=40)
+        for k, txt in (("← →", "browse"), ("Enter", "apply"), ("Tab", "surprise me"),
+                       ("type", "search"), ("Esc", "close")):
+            hint.append(Gtk.Label(label=k, css_classes=["hint", "key"]))
+            hint.append(Gtk.Label(label=txt + "   ", css_classes=["hint"]))
+        self.hint = hint
+        col.append(hint)
+        for wdg in (head, info, hint):
+            wdg.set_opacity(0)
+        self.set_child(over)
+
+    def on_frame(self, now):
+        c = self.car
+        el = now - c.t0
+        a = ease_out(el / 0.45)
+        if c.out:
+            dur = OUTRO_MS if c.out[1] == "apply" else CLOSE_MS
+            a *= 1 - ease_out((now - c.out[0]) / (dur / 1000) * 1.1)
+        self.back.set_opacity(0.85 * a)
+        self.shade.set_opacity(a)
+        self.head.set_opacity(ease_out((el - 0.15) / 0.5) * (a if c.out else 1))
+        self.info.set_opacity(ease_out((el - 0.30) / 0.5) * (a if c.out else 1))
+        self.hint.set_opacity(ease_out((el - 0.45) / 0.6) * (a if c.out else 1))
+        # once the carousel comes to rest, sharpen the focused card (and its neighbours)
+        if self.settle_at and now >= self.settle_at and abs(c.pos - c.target) < 0.2:
+            self.settle_at = None
+            for j in (c.target, c.target + 1, c.target - 1):
+                if 0 <= j < len(c.items):
+                    self.want_hires(c.items[j])
+        if c.out and now - c.out[0] > (OUTRO_MS if c.out[1] == "apply" else CLOSE_MS) / 1000:
+            if not self.closing:
+                self.closing = True
+                GLib.idle_add(self.close)
+
+    def on_select(self, i, initial=False):
+        c = self.car
+        it = c.items[i]
+        prev_i = getattr(self, "_shown", None)
+        self._shown = i
+        # name slides in from the direction we're travelling
+        if initial or prev_i is None:
+            trans = Gtk.StackTransitionType.NONE
+        elif i > prev_i:
+            trans = Gtk.StackTransitionType.SLIDE_LEFT
+        else:
+            trans = Gtk.StackTransitionType.SLIDE_RIGHT
+        nxt = "1" if self.names.get_visible_child_name() == "0" else "0"
+        self.name_labels[int(nxt)].set_label(it.name)
+        self.names.set_transition_type(trans)
+        self.names.set_visible_child_name(nxt)
+        if it.size is None:
+            info = GdkPixbuf.Pixbuf.get_file_info(it.path)
+            it.size = (info[1], info[2]) if info and info[0] else (0, 0)
+        bits = [b for b in (it.folder,
+                            f"{it.size[0]} × {it.size[1]}" if it.size[0] else "",
+                            f"{i + 1} / {len(c.items)}") if b]
+        self.meta.set_label("   ·   ".join(bits))
+        self.badge.set_visible(it.path == self.current)
+        self.settle_at = c.now() + 0.12
+        GLib.timeout_add(90, self.update_backdrop, i)
+
+    def update_backdrop(self, i):
+        c = self.car
+        if i != c.target or not c.items:
+            return False
+        it = c.items[i]
+        tex = it.hires or it.thumb
+        if tex is None or self.backdrop_for == (it.path, tex):
+            return False
+        self.backdrop_for = (it.path, tex)
+        nxt = "1" if self.back.get_visible_child_name() == "0" else "0"
+        self.back_pics[int(nxt)].set_paintable(tex)
+        self.back.set_visible_child_name(nxt)
+        return False
+
+    # data --------------------------------------------------------------
+    def load_thumbs(self):
+        for it in self.all:
+            t = thumb_of(it.path)
+            try:
+                if t.is_file() and t.stat().st_mtime >= os.path.getmtime(it.path):
+                    it.thumb = Gdk.Texture.new_from_filename(str(t))
+                    continue
+            except (OSError, GLib.Error):
+                pass
+            self.pool.submit(self.decode, it, 480, "thumb")
+
+    def decode(self, it, width, slot):
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(it.path, width, -1, True)
+        except GLib.Error:
+            return
+        GLib.idle_add(self.decoded, it, pb, slot)
+
+    def decoded(self, it, pb, slot):
+        tex = Gdk.Texture.new_for_pixbuf(pb)
+        if slot == "thumb":
+            it.thumb = tex
+        else:
+            it.hires = tex
+            self.pending.discard(it.path)
+            self.hires[it.path] = it
+            while len(self.hires) > HIRES_KEEP:
+                _, old = self.hires.popitem(last=False)
+                old.hires = None
+        c = self.car
+        if c.items and c.items[c.target] is it:
+            self.update_backdrop(c.target)
+        return False
+
+    def want_hires(self, it):
+        if it.hires is not None:
+            self.hires.move_to_end(it.path)
+        elif it.path not in self.pending:
+            self.pending.add(it.path)
+            mon_w = self.get_width() or 1920
+            self.pool.submit(self.decode, it, min(HIRES_W, int(mon_w * 0.9)), "hires")
+
+    def refilter(self, keep=None):
+        c = self.car
+        old = c.items[c.target].path if c.items else keep
+        q = self.query.lower()
+        items = [it for it in self.all if q in (it.name + " " + it.folder + " " + Path(it.path).name).lower()]
+        self.search.set_visible(bool(self.query))
+        self.search.set_label(f"⌕  {self.query}")
+        if not items:
+            c.items = []
+            self.name_labels[0].set_label(f"Nothing matches “{self.query}”" if self.query else "No wallpapers")
+            self.names.set_visible_child_name("0")
+            self.meta.set_label("Backspace to edit the search" if self.query else str(wall_dir()))
+            self.badge.set_visible(False)
+            return
+        idx = next((i for i, it in enumerate(items) if it.path == old), 0)
+        c.items = items
+        c.target = idx
+        c.pos = float(idx) if keep is not None or not c.items else max(0.0, min(len(items) - 1, c.pos))
+        c.vel = 0
+        self._shown = None
+        self.on_select(idx, initial=True)
+
+    # actions -----------------------------------------------------------
+    def apply(self):
+        c = self.car
+        if not c.items or c.out:
+            return
+        path = c.items[c.target].path
+        c.out = (c.now(), "apply")
+        if path != self.current:
+            subprocess.Popen([WALLPAPER_SH, path], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def dismiss(self):
+        c = self.car
+        if not c.out:
+            c.out = (c.now(), "close")
+
+    def on_key(self, _c, keyval, _code, state):
+        c = self.car
+        if c.out:
+            return True
+        ctrl = state & Gdk.ModifierType.CONTROL_MASK
+        k = Gdk.keyval_name(keyval) or ""
+        if keyval == Gdk.KEY_Escape:
+            if self.query:
+                self.query = ""
+                self.refilter()
+            else:
+                self.dismiss()
+        elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            self.apply()
+        elif keyval in (Gdk.KEY_Left, Gdk.KEY_Up) or (not self.query and k in ("h", "k")):
+            c.go(c.target - 1)
+        elif keyval in (Gdk.KEY_Right, Gdk.KEY_Down) or (not self.query and k in ("l", "j")):
+            c.go(c.target + 1)
+        elif keyval == Gdk.KEY_Page_Up:
+            c.go(c.target - 5)
+        elif keyval == Gdk.KEY_Page_Down:
+            c.go(c.target + 5)
+        elif keyval == Gdk.KEY_Home:
+            c.go(0)
+        elif keyval == Gdk.KEY_End:
+            c.go(len(c.items) - 1)
+        elif keyval == Gdk.KEY_Tab or (ctrl and k == "r"):
+            if len(c.items) > 1:
+                c.go(random.choice([i for i in range(len(c.items)) if i != c.target]))
+        elif keyval == Gdk.KEY_BackSpace:
+            if self.query:
+                self.query = self.query[:-1]
+                self.refilter()
+        elif not ctrl:
+            ch = chr(Gdk.keyval_to_unicode(keyval)) if Gdk.keyval_to_unicode(keyval) else ""
+            if ch and ch.isprintable() and not (ch in "hjkl" and not self.query):
+                self.query += ch
+                self.refilter()
+        return True
+
+
+class App(Gtk.Application):
+    def __init__(self, files, current):
+        super().__init__(application_id=APP_ID)
+        self.files, self.current = files, current
+        self.provider = Gtk.CssProvider()
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.provider,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def do_activate(self):
+        win = self.get_active_window()
+        if win:                      # second launch: toggle off
+            win.dismiss()
+            return
+        self.provider.load_from_string(css(palette()))
+        Picker(self, self.files, self.current).present()
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    current = None
+    if args[:1] == ["--current"] and len(args) > 1:
+        current, args = args[1], args[2:]
+    if args[:1] == ["--"]:
+        args = args[1:]
+    files = [f for f in args if os.path.isfile(f)] or scan(wall_dir())
+    if current is None:
+        try:
+            current = WALL_STATE.read_text().strip()
+        except OSError:
+            current = None
+    return App(files, current).run(sys.argv[:1])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

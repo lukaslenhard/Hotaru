@@ -98,6 +98,7 @@ local glass_layers = {
     { ns = "hotaru-overview",            ignore = 0.0  },   -- workspace overview (hotaru-overview)
     { ns = "hotaru-widgets",             ignore = 0.10 },   -- desktop widgets (hotaru-widgets)
     { ns = "hotaru-keys",                ignore = 0.0  },   -- shortcut sheet, SUPER+H (hotaru-keys)
+    { ns = "hotaru-wallpaper",           ignore = 0.0  },   -- wallpaper picker, SUPER+SHIFT+W (hotaru-wallpaper)
 }
 for _, l in ipairs(glass_layers) do
     hl.layer_rule({
@@ -119,6 +120,13 @@ hl.layer_rule({
     name  = "flyout-catcher-no-anim",
     match = { namespace = "^hotaru-flyout-catcher$" },
     no_anim = true,
+})
+
+-- the wallpaper picker animates itself; a plain fade keeps the compositor out of its way
+hl.layer_rule({
+    name  = "wallpaper-anim",
+    match = { namespace = "^hotaru-wallpaper$" },
+    animation = "fade",
 })
 
 hl.layer_rule({

@@ -72,6 +72,9 @@ wallpaper and the whole desktop recolours itself.
   dot and timer in the bar.
 - **Workspace overview** (`Super + A`, 3 fingers up): all workspaces with their
   windows; drag windows between them. 3-finger swipes switch workspaces.
+- **Wallpaper picker** (`Super + Shift + W`): a 3D cover-flow of your
+  wallpapers over a blurred live preview. Browse with arrows, wheel or drag,
+  type to search, `Tab` spins to a random one, `Enter` applies it.
 - **Desktop widgets:** clock, calendar and system stats on the wallpaper.
 - **Launcher** (`Super + Space`, the 蛍 button in the bar): one window with
   tabs for apps, a calculator, emoji and web search.
@@ -138,6 +141,7 @@ wallpaper and the whole desktop recolours itself.
 | `.local/bin/hotaru-gamemode` | Performance power profile while a game is open |
 | `.local/bin/hotaru-lockinfo` | Battery and now-playing lines on the lock screen |
 | `.local/bin/hotaru-overview`, `hotaru-widgets` | Workspace overview, desktop widgets |
+| `.local/bin/hotaru-wallpaper` | Animated wallpaper picker (`wallpaper.sh pick`) |
 | `.local/bin/hotaru-shot`, `hotaru-shot-popup`, `hotaru-record`, `hotaru-osd` | Screenshots with preview card and pinning, screen recording, volume/brightness OSD |
 | `.local/bin/hotaru-update`, `.config/systemd/user/hotaru-update.*` | Update checker (timer), bar icon and updater, also for Hotaru itself |
 | `.config/mimeapps.list` | Default apps (PDFs open in Zen, …) |

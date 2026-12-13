@@ -3,7 +3,7 @@
 #   wallpaper.sh restore      re-apply the last wallpaper (used at login)
 #   wallpaper.sh random       random image from $WALLDIR (never the current one)
 #   wallpaper.sh next|prev    step through $WALLDIR in name order
-#   wallpaper.sh pick         choose one with rofi (cached thumbnails, current one preselected)
+#   wallpaper.sh pick         choose one in hotaru-wallpaper (rofi if that's missing)
 #   wallpaper.sh thumbs       (re)build the thumbnail cache
 #   wallpaper.sh <file>       set a specific image
 set -uo pipefail
@@ -85,6 +85,12 @@ case "${1:-restore}" in
         (( ${#files[@]} )) || { notify-send -a wallpaper "No wallpapers" "$WALLDIR is empty" 2>/dev/null; exit 1; }
         printf '%s\n' "${files[@]}" | make_thumbs
         cur=$(current); sel=0
+        # the animated picker (hotaru-wallpaper) applies via this script, so let go of the lock first
+        if command -v hotaru-wallpaper >/dev/null || [[ -x $HOME/.local/bin/hotaru-wallpaper ]]; then
+            flock -u 9; exec 9>&-
+            exec "$(command -v hotaru-wallpaper || echo "$HOME/.local/bin/hotaru-wallpaper")" \
+                --current "${cur:-}" -- "${files[@]}"
+        fi
         for j in "${!files[@]}"; do [[ ${files[j]} == "$cur" ]] && { sel=$j; break; }; done
         # names stay searchable (typing filters), but only the thumbnails are drawn
         choice=$(for f in "${files[@]}"; do printf '%s\0icon\x1f%s\n' "$(basename "$f")" "$(thumb_of "$f")"; done \
