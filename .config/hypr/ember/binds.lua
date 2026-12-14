@@ -77,7 +77,7 @@ b(M .. " + T",           hl.dsp.window.float({ action = "toggle" }),{ desc = "To
 b(M .. " + P",           hl.dsp.window.pseudo(),                    { desc = "Pseudo-tile" })
 b(M .. " + J",           hl.dsp.layout("togglesplit"),              { desc = "Toggle split" })
 b(M .. " + C",           hl.dsp.window.center(),                    { desc = "Centre floating window" })
-b(M .. " + SHIFT + Q",   hl.dsp.exit(), { desc = "Quit Hyprland" })
+b(M .. " + SHIFT + M",   hl.dsp.exit(), { desc = "Quit Hyprland" })
 
 for key, dir in pairs({ left = "left", right = "right", up = "up", down = "down" }) do
     b(M .. " + " .. key,             hl.dsp.focus({ direction = dir }),       { desc = "Focus " .. dir })
