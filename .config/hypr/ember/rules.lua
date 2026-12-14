@@ -130,6 +130,13 @@ hl.layer_rule({
     animation = "fade",
 })
 
+-- desktop icons: no slide in from the edge, just fade
+hl.layer_rule({
+    name  = "desktop-anim",
+    match = { namespace = "^hotaru-desktop$" },
+    animation = "fade",
+})
+
 hl.layer_rule({
     name  = "bar-edit-anim",
     match = { namespace = "^hotaru-bar-edit$" },

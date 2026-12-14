@@ -500,6 +500,13 @@ class HotaruWindow(Adw.ApplicationWindow):
         cur[keys[-1]] = value
         self.save_desk()
 
+    @staticmethod
+    def desk_monitors():
+        try:
+            return json.loads(sh("hyprctl", "monitors", "-j") or "[]")
+        except ValueError:
+            return []
+
     def d_switch(self, path, default, title, subtitle=""):
         r = Adw.SwitchRow(title=title, subtitle=subtitle)
         r.set_active(bool(self.d_get(path, default)))
@@ -2183,6 +2190,19 @@ class HotaruWindow(Adw.ApplicationWindow):
         g.add(self.d_switch("widgets.system", True, "System stats", "CPU, memory, disk, battery"))
         g.add(self.d_combo("widgets.position", "right", "Position",
                            [("right", "Right"), ("left", "Left")]))
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Desktop icons",
+                                 description="The files in your Desktop folder, on the wallpaper. "
+                                             "Double-click opens, drag to arrange, right-click for more.")
+        g.add(self.d_switch("icons.enabled", True, "Show desktop icons"))
+        g.add(self.d_combo("icons.size", "medium", "Icon size",
+                           [("small", "Small"), ("medium", "Medium"), ("large", "Large")]))
+        g.add(self.d_switch("icons.trash", True, "Trash"))
+        g.add(self.d_switch("icons.home", False, "Home folder"))
+        mons = [(m.get("name"), f'{m.get("name")}  ·  {m.get("width")}×{m.get("height")}')
+                for m in self.desk_monitors()]
+        g.add(self.d_combo("icons.monitor", "", "Screen", [("", "Largest screen")] + mons))
         page.add(g)
 
         g = Adw.PreferencesGroup(title="Tools")
