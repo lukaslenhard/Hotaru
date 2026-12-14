@@ -99,6 +99,7 @@ systemctl --user mask --now arch-update.timer >/dev/null 2>&1 || true
 # ── theme ────────────────────────────────────────────────────────────────
 say "Theme"
 hotaru-theme apply || echo "hotaru-theme apply failed; run it again after logging in to Hyprland."
+hotaru-icons --use || echo "hotaru-icons failed; run hotaru-icons --use later."
 
 still=()
 for p in "${PACKAGES[@]}"; do pacman -Qq "$p" >/dev/null 2>&1 || still+=("$p"); done

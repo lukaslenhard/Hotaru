@@ -972,6 +972,13 @@ def apply(pal, reload=True):
             print(f"hotaru-theme: {writer.__name__[6:]} theme failed ({e})", file=sys.stderr)
     write(CFG / "waybar" / "colors.jsonc", waybar_include(pal))
     write(PALETTE_OUT, json.dumps(pal, indent=2) + "\n")
+    # the Hotaru icon theme is drawn in the palette: redraw it (a couple of seconds)
+    if (Path.home() / ".local/share/icons/Hotaru").is_dir():
+        try:
+            subprocess.Popen([str(Path.home() / ".local/bin/hotaru-icons")], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            print(f"hotaru-theme: icons failed ({e})", file=sys.stderr)
     # every other installed terminal (kitty, foot, ghostty, konsole) gets the palette too
     try:
         subprocess.run([str(Path.home() / ".local/bin/hotaru-terminal"), "apply"], timeout=20)

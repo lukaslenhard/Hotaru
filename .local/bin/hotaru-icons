@@ -1,0 +1,743 @@
+#!/usr/bin/env python3
+"""hotaru-icons 蛍: the Hotaru icon theme, drawn in the current palette.
+
+    hotaru-icons              build ~/.local/share/icons/Hotaru from the palette
+    hotaru-icons --use        build it and make it the icon theme (GTK, KDE/Qt, rofi)
+    hotaru-icons --use NAME   make another installed icon theme the one in use
+
+Every icon is a dark glass tile (or folder, or page) with a glyph glowing in the
+palette's accent, like a firefly. Apps without a glyph of their own keep their
+own logo, recoloured into the palette and set on the same tile. Folders and file
+types answer every name Papirus has, so file managers that ask for a specific
+icon (text-x-python, folder-download) still get a Hotaru one. Anything else
+(symbolic and toolbar icons) comes from Papirus-Dark.
+
+hotaru-theme runs this after every palette change. No filters in the SVGs: Qt
+(Dolphin, Kate...) draws SVG without them, so the glow is gradients and wide
+translucent strokes.
+"""
+import configparser
+import glob
+import io
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageFilter
+
+import cairo
+import gi
+gi.require_version("Rsvg", "2.0")
+gi.require_foreign("cairo")
+from gi.repository import Rsvg  # noqa: E402
+
+HOME = Path.home()
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
+DATA = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local" / "share"))
+PALETTE = CACHE / "hotaru" / "palette.json"
+DEST = DATA / "icons" / "Hotaru"
+NAME = "Hotaru"
+FALLBACK = "Papirus-Dark,breeze-dark,Adwaita,hicolor"
+SIZES = (16, 22, 24, 32, 48, 64, 96, 128, 256)          # the recoloured logos (PNG)
+DEFAULTS = {"base": "121117", "mantle": "1a1920", "surface": "24232b", "overlay": "302f38",
+            "text": "e6dfcb", "subtext": "a09a8c", "ember": "e0b050", "gold": "f0c860",
+            "sand": "d8c8a0", "rose": "d89aa0", "red": "d0865a", "sage": "90b07a",
+            "bronze": "8a6a2a"}
+
+
+# ── palette ─────────────────────────────────────────────────────────────────
+def palette():
+    try:
+        p = json.loads(PALETTE.read_text())
+    except (OSError, ValueError):
+        p = {}
+    return {k: "#" + str(p.get(k) or v).lstrip("#") for k, v in DEFAULTS.items()}
+
+
+def rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def mix(a, b, t):
+    a, b = rgb(a), rgb(b)
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+# ── glyphs: 128 grid, drawn as strokes (and a few fills) around (64, 64) ─────
+def gear():
+    out = []
+    for i in range(8):
+        a = i * math.pi / 4
+        out.append(f"M{64 + 20 * math.cos(a):.1f} {64 + 20 * math.sin(a):.1f} "
+                   f"L{64 + 29 * math.cos(a):.1f} {64 + 29 * math.sin(a):.1f}")
+    return {"d": " ".join(out) + " M84 64 A20 20 0 1 1 44 64 A20 20 0 1 1 84 64 "
+                                  "M72 64 A8 8 0 1 1 56 64 A8 8 0 1 1 72 64"}
+
+
+G = {
+    "terminal": {"d": "M40 46 L56 62 L40 78 M64 82 H88"},
+    "folder":   {"d": "M34 48 Q34 40 42 40 H54 L61 47 H86 Q94 47 94 55 V80 Q94 88 86 88 H42 Q34 88 34 80 Z"},
+    "gear":     gear(),
+    "editor":   {"d": "M36 44 H76 M36 58 H70 M36 72 H54 M64 88 L66 78 L86 58 L94 66 L74 86 Z"},
+    "calc":     {"d": "M46 34 H82 Q90 34 90 42 V86 Q90 94 82 94 H46 Q38 94 38 86 V42 Q38 34 46 34 Z M50 48 H78",
+                 "dots": [(52, 66), (64, 66), (76, 66), (52, 80), (64, 80), (76, 80)]},
+    "image":    {"d": "M42 40 H86 Q94 40 94 48 V80 Q94 88 86 88 H42 Q34 88 34 80 V48 Q34 40 42 40 Z "
+                      "M36 84 L56 64 L68 76 L76 68 L92 84", "dots": [(54, 54)]},
+    "play":     {"d": "M92 64 A28 28 0 1 1 36 64 A28 28 0 1 1 92 64", "fill": "M57 51 L79 64 L57 77 Z"},
+    "pulse":    {"d": "M30 66 H46 L54 46 L64 86 L72 56 L78 66 H98"},
+    "drive":    {"d": "M42 50 H86 Q94 50 94 58 V74 Q94 82 86 82 H42 Q34 82 34 74 V58 Q34 50 42 50 Z M44 66 H62",
+                 "dots": [(82, 66)]},
+    "box":      {"d": "M38 50 L64 38 L90 50 V80 L64 92 L38 80 Z M38 50 L64 62 L90 50 M64 62 V92"},
+    "shot":     {"d": "M36 50 V42 Q36 36 42 36 H50 M78 36 H86 Q92 36 92 42 V50 M92 78 V86 Q92 92 86 92 H78 "
+                      "M50 92 H42 Q36 92 36 86 V78 M73 64 A9 9 0 1 1 55 64 A9 9 0 1 1 73 64"},
+    "speaker":  {"d": "M36 56 H48 L62 44 V84 L48 72 H36 Z M72 54 A14 14 0 0 1 72 74 M80 44 A26 26 0 0 1 80 84"},
+    "info":     {"d": "M92 64 A28 28 0 1 1 36 64 A28 28 0 1 1 92 64 M64 60 V80", "dots": [(64, 48)]},
+    "printer":  {"d": "M46 50 V36 H82 V50 M44 76 H40 Q36 76 36 72 V56 Q36 50 42 50 H86 Q92 50 92 56 V72 "
+                      "Q92 76 88 76 H84 M46 68 H82 V92 H46 Z"},
+    "update":   {"d": "M88 54 A26 26 0 0 0 42 48 M42 36 V48 H54 M40 74 A26 26 0 0 0 86 80 M86 92 V80 H74"},
+    "smile":    {"d": "M92 64 A28 28 0 1 1 36 64 A28 28 0 1 1 92 64 M52 72 Q64 84 76 72",
+                 "dots": [(54, 56), (74, 56)]},
+    "pie":      {"d": "M92 64 A28 28 0 1 1 36 64 A28 28 0 1 1 92 64", "fill": "M64 64 V40 A24 24 0 0 1 88 64 Z"},
+    "list":     {"d": "M50 44 H90 M50 64 H90 M50 84 H90", "dots": [(38, 44), (38, 64), (38, 84)]},
+    "key":      {"d": "M62 64 A12 12 0 1 1 38 64 A12 12 0 1 1 62 64 M62 64 H92 M84 64 V76 M74 64 V72"},
+    "monitor":  {"d": "M42 38 H86 Q94 38 94 46 V72 Q94 80 86 80 H42 Q34 80 34 72 V46 Q34 38 42 38 Z "
+                      "M52 92 H76 M64 80 V92"},
+    "phone":    {"d": "M56 34 H72 Q80 34 80 42 V86 Q80 94 72 94 H56 Q48 94 48 86 V42 Q48 34 56 34 Z M60 84 H68"},
+    "home":     {"d": "M36 62 L64 38 L92 62 M44 56 V88 H84 V56 M58 88 V72 H70 V88"},
+    "page":     {"d": "M44 36 H70 L84 50 V92 H44 Z M70 36 V50 H84 M52 64 H76 M52 76 H72"},
+    "download": {"d": "M64 36 V74 M48 60 L64 76 L80 60 M40 90 H88"},
+    "music":    {"d": "M56 80 V44 L86 38 V74 M56 50 L86 44", "disc": [(48, 80, 8), (78, 74, 8)]},
+    "video":    {"d": "M40 42 H88 Q94 42 94 48 V80 Q94 86 88 86 H40 Q34 86 34 80 V48 Q34 42 40 42 Z",
+                 "fill": "M56 52 L76 64 L56 76 Z"},
+    "templates": {"d": "M40 38 H88 V90 H40 Z M40 52 H88 M58 52 V90", "dash": True},
+    "globe":    {"d": "M90 64 A26 26 0 1 1 38 64 A26 26 0 1 1 90 64 M38 64 H90 "
+                      "M64 38 Q48 64 64 90 M64 38 Q80 64 64 90"},
+    "code":     {"d": "M50 46 L34 64 L50 82 M78 46 L94 64 L78 82 M70 40 L58 88"},
+    "games":    {"d": "M50 48 H78 Q96 48 96 66 Q96 84 84 84 Q78 84 74 78 H54 Q50 84 44 84 Q32 84 32 66 "
+                      "Q32 48 50 48 Z M48 58 V74 M40 66 H56", "dots": [(76, 60), (84, 70)]},
+    "trash":    {"d": "M40 46 H88 M56 46 V40 H72 V46 M46 46 L50 90 H78 L82 46 M58 56 V80 M70 56 V80"},
+    "trashfull": {"d": "M40 50 H88 M46 50 L50 92 H78 L82 50 M58 60 V82 M70 60 V82 "
+                       "M50 44 L56 32 L66 38 L76 30 L80 44"},
+    "network":  {"d": "M64 40 V56 M44 76 L58 62 M84 76 L70 62 M72 60 A8 8 0 1 1 56 60 A8 8 0 1 1 72 60",
+                 "disc": [(64, 36, 6), (40, 82, 6), (88, 82, 6)]},
+    "star":     {"d": "M64 36 L72 55 L92 56 L76 69 L82 89 L64 77 L46 89 L52 69 L36 56 L56 55 Z"},
+    "lock":     {"d": "M46 60 H82 Q88 60 88 66 V86 Q88 92 82 92 H46 Q40 92 40 86 V66 Q40 60 46 60 Z "
+                      "M50 60 V50 A14 14 0 0 1 78 50 V60 M64 72 V80"},
+    "cloud":    {"d": "M44 84 H86 A14 14 0 0 0 84 56 A20 20 0 0 0 46 52 A16 16 0 0 0 44 84 Z"},
+    "sheet":    {"d": "M40 42 H88 V86 H40 Z M40 56 H88 M40 71 H88 M56 42 V86 M72 42 V86"},
+    "slides":   {"d": "M36 40 H92 M40 40 V74 H88 V40 M64 74 V86 M52 92 L64 84 L76 92 M52 64 V58 M64 64 V50 M76 64 V54"},
+    "font":     {"d": "M42 90 L64 38 L86 90 M50 72 H78"},
+    "disc":     {"d": "M90 64 A26 26 0 1 1 38 64 A26 26 0 1 1 90 64 M70 64 A6 6 0 1 1 58 64 A6 6 0 1 1 70 64"},
+    "book":     {"d": "M64 44 Q52 36 36 38 V86 Q52 84 64 92 Q76 84 92 86 V38 Q76 36 64 44 Z M64 44 V92"},
+    "question": {"d": "M52 52 A12 12 0 1 1 68 63 Q64 66 64 72 V74", "dots": [(64, 88)]},
+    "pdf":      {"d": "M44 36 H70 L84 50 V92 H44 Z M70 36 V50 H84 M52 82 Q60 58 64 64 Q70 74 52 82 Z"},
+    "mail":     {"d": "M40 44 H88 Q92 44 92 48 V80 Q92 84 88 84 H40 Q36 84 36 80 V48 Q36 44 40 44 Z "
+                      "M38 48 L64 68 L90 48"},
+    "steam":    {"d": "M92 64 A28 28 0 1 1 36 64 A28 28 0 1 1 92 64"},
+    "heart":    {"d": "M64 88 Q36 70 38 52 A13 13 0 0 1 64 48 A13 13 0 0 1 90 52 Q92 70 64 88 Z"},
+    "grid":     {"d": "M42 38 H54 Q58 38 58 42 V54 Q58 58 54 58 H42 Q38 58 38 54 V42 Q38 38 42 38 Z "
+                      "M74 38 H86 Q90 38 90 42 V54 Q90 58 86 58 H74 Q70 58 70 54 V42 Q70 38 74 38 Z "
+                      "M42 70 H54 Q58 70 58 74 V86 Q58 90 54 90 H42 Q38 90 38 86 V74 Q38 70 42 70 Z "
+                      "M74 70 H86 Q90 70 90 74 V86 Q90 90 86 90 H74 Q70 90 70 86 V74 Q70 70 74 70 Z"},
+    "clock":    {"d": "M92 64 A28 28 0 1 1 36 64 A28 28 0 1 1 92 64 M64 46 V64 L76 72"},
+}
+
+
+def glyph_svg(name, color, glow, width=7.0, scale=1.0, at=(64, 64)):
+    g = G[name]
+    t = f'transform="translate({at[0]} {at[1]}) scale({scale}) translate(-64 -64)"'
+    sw = width / 1  # in glyph units
+    dash = ' stroke-dasharray="6 7"' if g.get("dash") else ""
+    parts = [f'<g {t} fill="none" stroke-linecap="round" stroke-linejoin="round">']
+    # the glow: the same lines, wide and faint (no filters: Qt can't draw them)
+    parts.append(f'<path d="{g["d"]}" stroke="{glow}" stroke-opacity=".16" stroke-width="{sw * 2.6:.1f}"/>')
+    parts.append(f'<path d="{g["d"]}" stroke="{glow}" stroke-opacity=".22" stroke-width="{sw * 1.7:.1f}"/>')
+    parts.append(f'<path d="{g["d"]}" stroke="{color}" stroke-width="{sw:.1f}"{dash}/>')
+    if "fill" in g:
+        parts.append(f'<path d="{g["fill"]}" fill="{color}" stroke="{color}" stroke-width="{sw * .5:.1f}"/>')
+    for x, y in g.get("dots", []):
+        parts.append(f'<circle cx="{x}" cy="{y}" r="{sw * 1.6:.1f}" fill="{glow}" fill-opacity=".25"/>'
+                     f'<circle cx="{x}" cy="{y}" r="{sw * .75:.1f}" fill="{color}"/>')
+    for x, y, r in g.get("disc", []):
+        parts.append(f'<circle cx="{x}" cy="{y}" r="{r}" fill="{color}"/>')
+    parts.append("</g>")
+    return "".join(parts)
+
+
+# ── shapes ──────────────────────────────────────────────────────────────────
+def svg(body, defs=""):
+    return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+            f'width="128" height="128" viewBox="0 0 128 128"><defs>{defs}</defs>{body}</svg>\n')
+
+
+def tile_defs(p, uid="t"):
+    return (f'<linearGradient id="{uid}b" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0" stop-color="{mix(p["surface"], p["ember"], .06)}"/>'
+            f'<stop offset="1" stop-color="{p["base"]}"/></linearGradient>'
+            f'<radialGradient id="{uid}g" cx="64" cy="104" r="76" gradientUnits="userSpaceOnUse">'
+            f'<stop offset="0" stop-color="{p["ember"]}" stop-opacity=".30"/>'
+            f'<stop offset=".55" stop-color="{p["ember"]}" stop-opacity=".07"/>'
+            f'<stop offset="1" stop-color="{p["ember"]}" stop-opacity="0"/></radialGradient>'
+            f'<linearGradient id="{uid}h" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0" stop-color="#ffffff" stop-opacity=".13"/>'
+            f'<stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>'
+            f'<linearGradient id="{uid}e" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0" stop-color="{p["text"]}" stop-opacity=".22"/>'
+            f'<stop offset="1" stop-color="{p["ember"]}" stop-opacity=".45"/></linearGradient>')
+
+
+def tile_body(uid="t"):
+    return (f'<rect x="8" y="8" width="112" height="112" rx="30" fill="url(#{uid}b)"/>'
+            f'<rect x="8" y="8" width="112" height="112" rx="30" fill="url(#{uid}g)"/>'
+            f'<path d="M8 38 A30 30 0 0 1 38 8 H90 A30 30 0 0 1 120 38 V58 H8 Z" fill="url(#{uid}h)"/>'
+            f'<rect x="9" y="9" width="110" height="110" rx="29" fill="none" stroke="url(#{uid}e)" stroke-width="2"/>')
+
+
+def app_icon(p, glyph):
+    return svg(tile_body() + glyph_svg(glyph, p["ember"], p["ember"]), tile_defs(p))
+
+
+def hotaru_icon(p):
+    """The firefly itself, in the palette."""
+    defs = tile_defs(p) + (
+        f'<radialGradient id="ff" cx="64" cy="70" r="46" gradientUnits="userSpaceOnUse">'
+        f'<stop offset="0" stop-color="{mix(p["gold"], "#ffffff", .7)}"/>'
+        f'<stop offset=".25" stop-color="{p["gold"]}"/>'
+        f'<stop offset=".6" stop-color="{p["ember"]}" stop-opacity=".4"/>'
+        f'<stop offset="1" stop-color="{p["ember"]}" stop-opacity="0"/></radialGradient>')
+    wing = mix(p["text"], p["ember"], .15)
+    body = (tile_body() + '<circle cx="64" cy="70" r="46" fill="url(#ff)"/>'
+            f'<circle cx="64" cy="70" r="9" fill="{mix(p["gold"], "#ffffff", .75)}"/>'
+            f'<path d="M64 61 C52 44 34 42 30 52 C27 60 44 64 58 63 Z" fill="{wing}" opacity=".55"/>'
+            f'<path d="M64 61 C76 44 94 42 98 52 C101 60 84 64 70 63 Z" fill="{wing}" opacity=".55"/>'
+            f'<circle cx="64" cy="52" r="5" fill="{p["base"]}"/>'
+            f'<path d="M61 48 L54 36 M67 48 L74 36" stroke="{p["base"]}" stroke-width="2.5" stroke-linecap="round"/>')
+    return svg(body, defs)
+
+
+def folder_icon(p, glyph=None, accent=None, open_=False):
+    a = accent or p["ember"]
+    back = mix(p["base"], a, .62)
+    defs = (f'<linearGradient id="fb" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0" stop-color="{mix(back, "#ffffff", .08)}"/>'
+            f'<stop offset="1" stop-color="{mix(back, p["base"], .4)}"/></linearGradient>'
+            f'<linearGradient id="ff" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0" stop-color="{mix(mix(p["surface"], a, .26), "#ffffff", .06)}"/>'
+            f'<stop offset="1" stop-color="{mix(p["base"], a, .08)}"/></linearGradient>'
+            f'<radialGradient id="fg" cx="64" cy="114" r="72" gradientUnits="userSpaceOnUse">'
+            f'<stop offset="0" stop-color="{a}" stop-opacity=".42"/>'
+            f'<stop offset="1" stop-color="{a}" stop-opacity="0"/></radialGradient>'
+            f'<linearGradient id="fe" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0" stop-color="{a}" stop-opacity=".9"/>'
+            f'<stop offset="1" stop-color="{a}" stop-opacity=".25"/></linearGradient>')
+    front_y = 52 if open_ else 44
+    body = (f'<path d="M10 30 Q10 20 20 20 H48 Q52 20 55 23 L62 30 H108 Q118 30 118 40 V96 H10 Z" fill="url(#fb)"/>'
+            + (f'<path d="M18 38 Q18 34 22 34 H106 Q110 34 110 38 V70 H18 Z" fill="{mix(p["text"], a, .25)}" '
+               f'fill-opacity=".5"/>' if open_ else "")
+            + f'<path d="M8 {front_y + 8} Q8 {front_y} 16 {front_y} H112 Q120 {front_y} 120 {front_y + 8} '
+              f'V100 Q120 110 110 110 H18 Q8 110 8 100 Z" fill="url(#ff)"/>'
+            f'<path d="M8 {front_y + 8} Q8 {front_y} 16 {front_y} H112 Q120 {front_y} 120 {front_y + 8} '
+            f'V100 Q120 110 110 110 H18 Q8 110 8 100 Z" fill="url(#fg)"/>'
+            f'<path d="M8.9 {front_y + 8} Q8.9 {front_y + .9} 16 {front_y + .9} H112 Q119.1 {front_y + .9} '
+            f'119.1 {front_y + 8} V100 Q119.1 109.1 110 109.1 H18 Q8.9 109.1 8.9 100 Z" fill="none" '
+            f'stroke="url(#fe)" stroke-width="1.8"/>'
+            f'<path d="M16 {front_y + 2.5} H112" stroke="#ffffff" stroke-opacity=".18" stroke-width="1.5" '
+            f'stroke-linecap="round"/>')
+    if glyph:
+        cy = (front_y + 110) / 2 + 1
+        body += glyph_svg(glyph, a, a, width=7.5, scale=.62, at=(64, cy))
+    return svg(body, defs)
+
+
+def page_icon(p, glyph, accent):
+    defs = (f'<linearGradient id="pb" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0" stop-color="{mix(p["surface"], accent, .10)}"/>'
+            f'<stop offset="1" stop-color="{p["base"]}"/></linearGradient>'
+            f'<radialGradient id="pg" cx="64" cy="112" r="64" gradientUnits="userSpaceOnUse">'
+            f'<stop offset="0" stop-color="{accent}" stop-opacity=".30"/>'
+            f'<stop offset="1" stop-color="{accent}" stop-opacity="0"/></radialGradient>')
+    outline = "M30 8 H80 L106 34 V112 Q106 120 98 120 H30 Q22 120 22 112 V16 Q22 8 30 8 Z"
+    body = (f'<path d="{outline}" fill="url(#pb)"/><path d="{outline}" fill="url(#pg)"/>'
+            f'<path d="{outline}" fill="none" stroke="{accent}" stroke-opacity=".55" stroke-width="2"/>'
+            f'<path d="M80 8 V26 Q80 34 88 34 H106 Z" fill="{mix(p["surface"], accent, .35)}"/>'
+            + glyph_svg(glyph, accent, accent, width=7.5, scale=.62, at=(64, 76)))
+    return svg(body, defs)
+
+
+# ── which names get what ────────────────────────────────────────────────────
+# apps with a glyph of their own (icon names, as .desktop files ask for them)
+APP_GLYPHS = {
+    "terminal": "Alacritty alacritty kitty utilities-terminal org.kde.konsole konsole foot "
+                "com.mitchellh.ghostty org.gnome.Terminal org.gnome.Console hotaru-terminal",
+    "folder": "org.gnome.Nautilus org.kde.dolphin system-file-manager nautilus thunar org.xfce.thunar nemo",
+    "gear": "preferences-system systemsettings org.kde.systemsettings gnome-settings preferences-desktop "
+            "org.gnome.Settings kdesystemsettings",
+    "editor": "kate org.kde.kate kwrite org.kde.kwrite accessories-text-editor org.gnome.TextEditor "
+              "text-editor gedit org.gnome.gedit",
+    "calc": "accessories-calculator org.kde.kcalc kcalc org.gnome.Calculator gnome-calculator",
+    "image": "gwenview org.kde.gwenview org.gnome.Loupe eog org.gnome.eog image-viewer",
+    "play": "haruna org.kde.haruna multimedia-video-player totem org.gnome.Totem",
+    "pulse": "utilities-system-monitor org.kde.plasma-systemmonitor btop gnome-system-monitor "
+             "org.gnome.SystemMonitor ksysguard htop",
+    "drive": "org.gnome.DiskUtility gnome-disks partitionmanager org.kde.partitionmanager",
+    "box": "ark org.kde.ark file-roller org.gnome.FileRoller",
+    "shot": "spectacle org.kde.spectacle org.gnome.Screenshot",
+    "speaker": "org.pulseaudio.pavucontrol pavucontrol multimedia-volume-control",
+    "info": "hwinfo org.kde.kinfocenter kinfocenter help-about",
+    "printer": "cups printer system-config-printer",
+    "update": "system-software-update",
+    "smile": "preferences-desktop-emoticons",
+    "pie": "filelight org.kde.filelight baobab org.gnome.baobab",
+    "list": "kmenuedit",
+    "key": "kwalletmanager seahorse org.gnome.seahorse.Application",
+    "monitor": "krdc org.kde.krdc",
+    "phone": "kdeconnect org.kde.kdeconnect",
+    "grid": "applications-all hotaru-launcher",
+}
+# file types: family -> (glyph, palette colour)
+MIME = {
+    "text": ("page", "text"), "code": ("code", "ember"), "image": ("image", "rose"),
+    "audio": ("music", "sage"), "video": ("video", "red"), "archive": ("box", "sand"),
+    "pdf": ("pdf", "red"), "document": ("page", "sand"), "sheet": ("sheet", "sage"),
+    "slides": ("slides", "red"), "exec": ("gear", "ember"), "package": ("box", "gold"),
+    "font": ("font", "rose"), "disc": ("disc", "sand"), "web": ("globe", "ember"),
+    "book": ("book", "sand"), "mail": ("mail", "rose"), "unknown": ("question", "subtext"),
+    "torrent": ("download", "sage"), "key": ("key", "gold"),
+}
+MIME_GENERIC = {
+    "text-x-generic": "text", "text-plain": "text", "text-x-script": "code", "image-x-generic": "image",
+    "audio-x-generic": "audio", "video-x-generic": "video", "package-x-generic": "package",
+    "x-office-document": "document", "x-office-spreadsheet": "sheet", "x-office-presentation": "slides",
+    "x-office-drawing": "image", "application-x-executable": "exec", "application-x-sharedlib": "exec",
+    "font-x-generic": "font", "application-pdf": "pdf", "text-html": "web", "unknown": "unknown",
+    "application-octet-stream": "unknown", "application-x-generic": "unknown", "inode-x-generic": "unknown",
+    "application-x-cd-image": "disc", "application-x-iso": "disc", "text-x-preview": "text",
+    "application-x-bittorrent": "torrent", "application-epub+zip": "book", "message-rfc822": "mail",
+    "text-x-generic-template": "text", "application-x-desktop": "exec",
+    "application-x-iso9660-image": "disc", "application-x-raw-disk-image": "disc",
+}
+CODE_WORDS = ("python", "script", "java", "c++", "csrc", "chdr", "c-", "rust", "go", "javascript",
+              "typescript", "json", "xml", "yaml", "toml", "php", "ruby", "perl", "shell", "sh",
+              "makefile", "cmake", "lua", "sql", "css", "scss", "kotlin", "swift", "haskell", "csharp",
+              "dart", "vue", "svelte", "patch", "diff", "markdown", "source", "src", "qml", "ui",
+              "gradle", "nix", "zig", "elixir", "erlang", "clojure", "scala", "r-", "matlab", "jupyter")
+ARCHIVE_WORDS = ("zip", "tar", "rar", "7z", "gzip", "bzip", "xz", "lzma", "zstd", "compress",
+                 "archive", "arj", "lha", "cpio", "ace", "lzip", "lz4", "brotli", "cab")
+PKG_WORDS = ("rpm", "deb", "pkg", "apk", "appimage", "flatpak", "snap", "msi", "installer", "package")
+
+
+def mime_family(name):
+    if name in MIME_GENERIC:
+        return MIME_GENERIC[name]
+    n = name.lower()
+    head = n.split("-", 1)[0]
+    if head in ("image",):
+        return "image"
+    if head == "audio":
+        return "audio"
+    if head == "video":
+        return "video"
+    if head == "font" or "font" in n:
+        return "font"
+    if "pdf" in n or "postscript" in n or "djvu" in n:
+        return "pdf"
+    if "torrent" in n:
+        return "torrent"
+    if any(w in n for w in ("iso", "cd-image", "disk-image", "raw-disk", "dmg", "img")):
+        return "disc"
+    if any(w in n for w in PKG_WORDS):
+        return "package"
+    if any(w in n for w in ARCHIVE_WORDS):
+        return "archive"
+    if any(w in n for w in ("spreadsheet", "calc", "excel", "csv", "sheet", "gnumeric")):
+        return "sheet"
+    if any(w in n for w in ("presentation", "impress", "powerpoint", "slide", "keynote")):
+        return "slides"
+    if any(w in n for w in ("html", "xhtml", "web", "url", "internet")):
+        return "web"
+    if any(w in n for w in ("epub", "ebook", "mobi", "fictionbook", "comic")):
+        return "book"
+    if any(w in n for w in ("mail", "rfc822", "mbox", "vcard", "calendar")):
+        return "mail"
+    if any(w in n for w in ("pgp", "gpg", "certificate", "x509", "pkcs", "keystore", "key")):
+        return "key"
+    if any(w in n for w in ("executable", "sharedlib", "object", "elf", "desktop", "msdownload",
+                            "dosexec", "jar", "java-archive", "shellscript")):
+        return "exec" if "shellscript" not in n else "code"
+    if any(w in n for w in CODE_WORDS):
+        return "code"
+    if any(w in n for w in ("document", "word", "writer", "opendocument", "rtf", "abiword", "office",
+                            "msword", "wordprocessing", "x-tex", "latex")):
+        return "document"
+    if head == "text":
+        return "text"
+    if head == "application":
+        return "unknown"
+    return "unknown"
+
+
+# folders: what the name says -> glyph
+FOLDER_GLYPHS = [
+    ("home", "home"), ("user-home", "home"), ("desktop", "monitor"), ("documents", "page"),
+    ("document", "page"), ("download", "download"), ("music", "music"), ("pictures", "image"),
+    ("photo", "image"), ("image", "image"), ("videos", "video"), ("video", "video"),
+    ("templates", "templates"), ("public", "globe"), ("share", "globe"), ("network", "network"),
+    ("remote", "network"), ("cloud", "cloud"), ("drive", "cloud"), ("sync", "cloud"),
+    ("code", "code"), ("development", "code"), ("projects", "code"), ("git", "code"),
+    ("script", "code"), ("java", "code"), ("games", "games"), ("steam", "games"), ("wine", "games"),
+    ("favorites", "star"), ("important", "star"), ("bookmark", "star"), ("locked", "lock"),
+    ("private", "lock"), ("recent", "clock"), ("backup", "clock"), ("books", "book"),
+    ("notes", "editor"), ("obsidian", "editor"), ("mail", "mail"), ("print", "printer"),
+    ("applications", "gear"), ("activities", "gear"), ("torrent", "download"), ("tar", "box"),
+    ("cd", "disc"), ("vbox", "monitor"), ("vmware", "monitor"), ("docker", "box"),
+]
+PAPIRUS_COLOURS = {"adwaita", "black", "blue", "bluegrey", "breeze", "brown", "carmine", "cyan",
+                   "darkcyan", "deeporange", "green", "grey", "indigo", "magenta", "nordic", "orange",
+                   "palebrown", "paleorange", "pink", "red", "teal", "violet", "white", "yaru",
+                   "yellow", "custom"}
+
+
+def folder_glyph(name):
+    n = name.lower()
+    if n in ("folder", "inode-directory", "folder-open", "folder-drag-accept", "folder-visiting"):
+        return None
+    for word, g in FOLDER_GLYPHS:
+        if word in n:
+            return g
+    return None
+
+
+# ── rendering (Rsvg -> PIL) ─────────────────────────────────────────────────
+def render_svg(data, size):
+    h = Rsvg.Handle.new_from_data(data if isinstance(data, bytes) else data.encode())
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    ctx = cairo.Context(surf)
+    r = Rsvg.Rectangle()
+    r.x = r.y = 0
+    r.width = r.height = size
+    h.render_document(ctx, r)
+    surf.flush()
+    return Image.frombuffer("RGBA", (size, size), bytes(surf.get_data()), "raw", "BGRa", 0, 1).copy()
+
+
+def load_icon(path, size):
+    try:
+        if path.endswith(".svg") or path.endswith(".svgz"):
+            data = Path(path).read_bytes()
+            if path.endswith(".svgz"):
+                import gzip
+                data = gzip.decompress(data)
+            return render_svg(data, size)
+        return Image.open(path).convert("RGBA")
+    except Exception as e:
+        print(f"hotaru-icons: {path}: {e}", file=sys.stderr)
+        return None
+
+
+# ── where the apps' own icons are ───────────────────────────────────────────
+SEARCH = [DATA / "icons" / "hicolor", Path("/usr/share/icons/hicolor"),
+          Path("/var/lib/flatpak/exports/share/icons/hicolor"),
+          DATA / "flatpak" / "exports" / "share" / "icons" / "hicolor",
+          Path("/usr/share/icons/Papirus"), Path("/usr/share/icons/breeze"),
+          Path("/usr/share/icons/Adwaita")]
+PIXMAPS = Path("/usr/share/pixmaps")
+
+
+def index_icons():
+    """name -> best file, the app's own (hicolor) before the themes'."""
+    best = {}
+    for rank, root in enumerate(SEARCH):
+        if not root.is_dir():
+            continue
+        for d, _, files in os.walk(root, followlinks=True):
+            if "symbolic" in d or not ("apps" in d or "/48/" in d):
+                continue
+            m = re.search(r"/(\d+)x\d+|/(\d+)(?:/|$)", d)
+            size = 1000 if "scalable" in d else int(next(g for g in m.groups() if g)) if m else 0
+            for f in files:
+                stem, ext = os.path.splitext(f)
+                if ext not in (".svg", ".png", ".svgz"):
+                    continue
+                key = (-rank, size)
+                if stem not in best or key > best[stem][0]:
+                    best[stem] = (key, os.path.join(d, f))
+    if PIXMAPS.is_dir():
+        for f in PIXMAPS.iterdir():
+            stem, ext = os.path.splitext(f.name)
+            if ext in (".svg", ".png", ".xpm") and stem not in best and ext != ".xpm":
+                best[stem] = ((-99, 0), str(f))
+    return {k: v[1] for k, v in best.items()}
+
+
+def installed_apps():
+    names = set()
+    dirs = [DATA / "applications", Path("/usr/share/applications"),
+            Path("/var/lib/flatpak/exports/share/applications"),
+            DATA / "flatpak" / "exports" / "share" / "applications"]
+    for d in dirs:
+        for f in glob.glob(str(d / "*.desktop")):
+            cp = configparser.RawConfigParser(strict=False, interpolation=None)
+            try:
+                cp.read(f, encoding="utf-8")
+                e = cp["Desktop Entry"]
+            except Exception:
+                continue
+            icon = e.get("Icon", "").strip()
+            if icon:
+                names.add(icon)
+    return names
+
+
+# ── a logo recoloured into the palette, on the tile ─────────────────────────
+def tint(im, p):
+    a = np.asarray(im, dtype=np.float32) / 255.0
+    alpha = a[..., 3]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rgbv = np.where(alpha[..., None] > 0, a[..., :3] / np.maximum(alpha[..., None], 1e-6), 0)
+    rgbv = np.clip(rgbv, 0, 1)
+    lum = rgbv @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+    mask = alpha > 0.2
+    if mask.sum() > 8:
+        lo, hi = np.percentile(lum[mask], 3), np.percentile(lum[mask], 97)
+    else:
+        lo, hi = 0.0, 1.0
+    if hi - lo < 0.12:                      # one flat colour: all of it in the accent
+        t = np.full_like(lum, 0.62)
+    else:
+        t = np.clip((lum - lo) / (hi - lo), 0, 1)
+    stops = [(0.0, mix(p["bronze"], p["base"], .15)), (0.5, p["ember"]), (1.0, mix(p["ember"], p["text"], .75))]
+    out = np.zeros(a.shape[:2] + (3,), dtype=np.float32)
+    for (t0, c0), (t1, c1) in zip(stops, stops[1:]):
+        sel = (t >= t0) & (t <= t1)
+        k = ((t - t0) / (t1 - t0))[..., None]
+        c0v, c1v = np.array(rgb(c0), np.float32) / 255, np.array(rgb(c1), np.float32) / 255
+        out = np.where(sel[..., None], c0v + (c1v - c0v) * k, out)
+    res = np.dstack([out, alpha]) * 255
+    return Image.fromarray(res.astype(np.uint8), "RGBA")
+
+
+def fit(im, box):
+    """The logo without its transparent margin, as large as fits in box x box;
+    square artwork (game covers) gets the tile's round corners."""
+    bb = im.getchannel("A").point(lambda v: 255 if v > 24 else 0).getbbox()
+    if bb:
+        im = im.crop(bb)
+    w, h = im.size
+    k = box / max(w, h)
+    im = im.resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS)
+    a = np.asarray(im.getchannel("A"))
+    if (a > 200).mean() > 0.82:             # opaque, filling its square: a picture
+        mask = Image.new("L", im.size, 0)
+        from PIL import ImageDraw
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, im.width - 1, im.height - 1],
+                                               radius=max(2, round(min(im.size) * 0.22)), fill=255)
+        im.putalpha(Image.fromarray(np.minimum(a, np.asarray(mask))))
+    out = Image.new("RGBA", (box, box))
+    out.paste(im, ((box - im.width) // 2, (box - im.height) // 2))
+    return out
+
+
+def tinted_app(src, p, tile_cache, size, src_cache):
+    tile = tile_cache.get(size)
+    if tile is None:
+        tile = tile_cache[size] = render_svg(svg(tile_body(), tile_defs(p)), size)
+    inner = max(8, round(size * 0.6))
+    raw = src_cache.get(src)
+    if raw is None:
+        raw = src_cache[src] = load_icon(src, 512)
+    if raw is None:
+        return None
+    logo = tint(fit(raw, inner) if not src.endswith((".svg", ".svgz")) else fit(load_icon(src, inner * 2), inner), p)
+    out = tile.copy()
+    # the glow: the logo's shape, blurred, in the accent
+    glow = Image.new("RGBA", (size, size))
+    shape = Image.new("RGBA", logo.size, rgb(p["ember"]) + (0,))
+    shape.putalpha(logo.getchannel("A").point(lambda v: int(v * .55)))
+    glow.paste(shape, ((size - inner) // 2, (size - inner) // 2))
+    glow = glow.filter(ImageFilter.GaussianBlur(max(1, size * 0.045)))
+    out.alpha_composite(glow)
+    out.alpha_composite(logo, ((size - inner) // 2, (size - inner) // 2))
+    return out
+
+
+# ── the theme ───────────────────────────────────────────────────────────────
+def build(dest):
+    p = palette()
+    root = Path(tempfile.mkdtemp(prefix=".Hotaru-", dir=dest.parent))
+    try:
+        sc = {k: root / "scalable" / k for k in ("apps", "places", "mimetypes")}
+        for d in sc.values():
+            d.mkdir(parents=True)
+
+        def put(folder, name, data, done=set()):
+            if (folder, name) in done:
+                return
+            done.add((folder, name))
+            (sc[folder] / f"{name}.svg").write_text(data)
+
+        def link(folder, name, target):
+            f = sc[folder] / f"{name}.svg"
+            if not f.exists() and name != target:
+                f.symlink_to(f"{target}.svg")
+
+        # apps with a glyph
+        glyph_names = {}
+        for glyph, names in APP_GLYPHS.items():
+            put("apps", f"hotaru-{glyph}", app_icon(p, glyph))
+            for n in names.split():
+                glyph_names[n] = glyph
+                link("apps", n, f"hotaru-{glyph}")
+        put("apps", "hotaru", hotaru_icon(p))
+
+        # places
+        put("places", "folder", folder_icon(p))
+        put("places", "folder-open", folder_icon(p, open_=True))
+        for n in ("inode-directory", "folder-drag-accept", "folder-visiting"):
+            link("places", n, "folder")
+        made = {}
+        papirus_places = sorted(os.path.splitext(f)[0] for f in os.listdir("/usr/share/icons/Papirus/64x64/places")) \
+            if os.path.isdir("/usr/share/icons/Papirus/64x64/places") else []
+        wanted = set(papirus_places) | {
+            "user-home", "user-desktop", "folder-documents", "folder-download", "folder-music",
+            "folder-pictures", "folder-videos", "folder-templates", "folder-publicshare",
+            "folder-remote", "network-workgroup", "user-bookmarks", "folder-games", "folder-code"}
+        for n in sorted(wanted):
+            parts = n.split("-")
+            if len(parts) > 2 and parts[0] == "folder" and parts[1] in PAPIRUS_COLOURS:
+                continue                    # Papirus's colour variants
+            if n.startswith(("user-trash", "trashcan")):
+                continue
+            if not (n.startswith(("folder", "user-", "inode-", "network-")) or n in ("desktop", "bookmark-missing")):
+                continue
+            g = folder_glyph(n.replace("user-", "") if n != "user-home" else "home")
+            if n in ("user-desktop", "desktop"):
+                g = "monitor"
+            is_open = n.endswith("-open")
+            key = f"hotaru-folder-{g or 'plain'}{'-open' if is_open else ''}"
+            if key not in made:
+                put("places", key, folder_icon(p, g, open_=is_open))
+                made[key] = True
+            link("places", n, key)
+        # the trash (the dock and the desktop ask for these)
+        put("places", "user-trash", app_icon(p, "trash"))
+        put("places", "user-trash-full", app_icon(p, "trashfull"))
+        for n in ("trashcan_empty", "emptytrash", "user-trash-empty"):
+            link("places", n, "user-trash")
+        for n in ("trashcan_full",):
+            link("places", n, "user-trash-full")
+
+        # file types
+        for fam, (glyph, colour) in MIME.items():
+            put("mimetypes", f"hotaru-{fam}", page_icon(p, glyph, p[colour]))
+        names = set(MIME_GENERIC)
+        mdir = "/usr/share/icons/Papirus/64x64/mimetypes"
+        if os.path.isdir(mdir):
+            names |= {os.path.splitext(f)[0] for f in os.listdir(mdir)}
+        for n in sorted(names):
+            link("mimetypes", n, f"hotaru-{mime_family(n)}")
+
+        # every other installed app: its own logo, recoloured, on the tile
+        index = index_icons()
+        tiles, srcs = {}, {}
+        done = 0
+        for icon in sorted(installed_apps()):
+            if icon in glyph_names or icon == "hotaru":
+                continue
+            src = icon if icon.startswith("/") else index.get(icon)
+            if not src or not os.path.exists(src):
+                continue
+            name = Path(icon).stem if icon.startswith("/") else icon
+            ok = False
+            for s in SIZES:
+                im = tinted_app(src, p, tiles, s, srcs)
+                if im is None:
+                    break
+                d = root / f"{s}x{s}" / "apps"
+                d.mkdir(parents=True, exist_ok=True)
+                im.save(d / f"{name}.png", optimize=False)
+                ok = True
+            done += ok
+
+        dirs = ["scalable/apps", "scalable/places", "scalable/mimetypes"] + [f"{s}x{s}/apps" for s in SIZES]
+        idx = ["[Icon Theme]", f"Name={NAME}", "Comment=Hotaru 蛍: glass tiles with a firefly glow, "
+               "in the current palette (made by hotaru-icons)", f"Inherits={FALLBACK}",
+               "Example=folder", "DisplayDepth=32", "FollowsColorScheme=false", "",
+               "Directories=" + ",".join(dirs), ""]
+        for d in dirs:
+            if d.startswith("scalable"):
+                ctx = {"apps": "Applications", "places": "Places", "mimetypes": "MimeTypes"}[d.split("/")[1]]
+                idx += [f"[{d}]", "Size=64", "MinSize=8", "MaxSize=512", f"Context={ctx}", "Type=Scalable", ""]
+            else:
+                s = int(d.split("x")[0])
+                idx += [f"[{d}]", f"Size={s}", "Context=Applications", "Type=Fixed", ""]
+        (root / "index.theme").write_text("\n".join(idx))
+
+        # swap the new theme in: apps never see half of one
+        old = None
+        if dest.exists():
+            old = dest.with_name(".Hotaru-old")
+            shutil.rmtree(old, ignore_errors=True)
+            dest.rename(old)
+        root.rename(dest)
+        if old:
+            shutil.rmtree(old, ignore_errors=True)
+        subprocess.run(["gtk-update-icon-cache", "-q", "-f", "-t", str(dest)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return done
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+
+
+def use(name=NAME):
+    """Make name the icon theme for GTK (settings.ini + gsettings), KDE/Qt and rofi."""
+    for ini in (HOME / ".config/gtk-3.0/settings.ini", HOME / ".config/gtk-4.0/settings.ini"):
+        if ini.exists():
+            t = ini.read_text()
+            if re.search(r"^gtk-icon-theme-name=", t, re.M):
+                t = re.sub(r"^gtk-icon-theme-name=.*$", f"gtk-icon-theme-name={name}", t, flags=re.M)
+            else:
+                t = t.replace("[Settings]\n", f"[Settings]\ngtk-icon-theme-name={name}\n", 1)
+            ini.write_text(t)
+    subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", name],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if shutil.which("kwriteconfig6"):
+        subprocess.run(["kwriteconfig6", "--file", "kdeglobals", "--group", "Icons", "--key", "Theme", name])
+    rofi = HOME / ".config/rofi/config.rasi"
+    if rofi.exists():
+        t = rofi.read_text()
+        t2 = re.sub(r'(^\s*icon-theme:\s*)"[^"]*";', lambda m: f'{m.group(1)}"{name}";', t, count=1, flags=re.M)
+        if t2 != t:
+            rofi.write_text(t2)
+
+
+def main(argv):
+    if any(a in ("-h", "--help") for a in argv[1:]):
+        print(__doc__)
+        return 0
+    args = argv[1:]
+    if "--use" in args:
+        i = args.index("--use")
+        name = args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else NAME
+    else:
+        name = None
+    if name in (None, NAME):
+        DEST.parent.mkdir(parents=True, exist_ok=True)
+        n = build(DEST)
+        print(f"hotaru-icons: {DEST} ({n} app logos recoloured)")
+    if name:
+        use(name)
+        print(f"hotaru-icons: icon theme set to {name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -41,6 +41,10 @@ wallpaper and the whole desktop recolours itself.
 - **Hotaru Settings** (`Super + I`): a small GTK4/libadwaita app to pick the
   palette, colour style, presets, accent, glass on/off and wallpaper, plus a
   searchable list of every shortcut.
+- **Hotaru icons:** `hotaru-icons` draws an icon theme in the palette: glass
+  tiles with a glyph that glows like a firefly, folders and file types for every
+  name Papirus knows, and the logos of your other apps recoloured onto the same
+  tile. It is redrawn whenever the palette changes (Settings > Appearance > Icons).
 - **Bar flyouts:** click the volume, Bluetooth or network icon for a native
   panel with real switches and sliders: per-app volume, output switching,
   pairing, Wi-Fi with an inline password field, VPNs.
@@ -145,6 +149,7 @@ wallpaper and the whole desktop recolours itself.
 | `.local/bin/hotaru-gamemode` | Performance power profile while a game is open |
 | `.local/bin/hotaru-lockinfo` | Battery and now-playing lines on the lock screen |
 | `.local/bin/hotaru-overview`, `hotaru-widgets` | Workspace overview, desktop widgets |
+| `.local/bin/hotaru-icons` | The Hotaru icon theme, drawn in the palette into `~/.local/share/icons/Hotaru`; `--use [theme]` switches the icon theme for GTK, Qt and rofi |
 | `.local/bin/hotaru-dock` | App dock at the bottom: magnifies under the pointer, running dots, launch bounce, drag to reorder or remove; keeps room, floats over windows, hides when one covers it or always, or is off (Settings > Desktop) |
 | `.local/bin/hotaru-desktop` | Desktop icons for `~/Desktop`: open, drag, drop in, rename, trash (Settings > Desktop) |
 | `.local/bin/hotaru-rgb` | RGB lighting (OpenRGB) in the palette colours, per device type (Settings > Lighting) |

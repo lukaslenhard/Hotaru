@@ -1,7 +1,7 @@
 configuration {
     modi:                "drun,run,window,filebrowser";
     show-icons:          true;
-    icon-theme:          "Papirus-Dark";
+    icon-theme:          "Hotaru";
     terminal:            "alacritty";
     drun-display-format: "{name}";
     display-drun:        "apps";
