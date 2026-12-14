@@ -1,14 +1,17 @@
 #!/bin/bash
 # hotaru-launcher 蛍: the app launcher (SUPER+Space, the 蛍 button in the bar).
 #
-#   hotaru-launcher [apps|calc|emoji|web]
+#   hotaru-launcher [apps|calc|emoji|web|settings|power]
 #
-# One rofi window with four tabs (Ctrl+Tab / Shift+Ctrl+Tab or click to switch):
+# One rofi window with these tabs (Ctrl+Tab / Shift+Ctrl+Tab or click to switch):
 #   apps   app grid, most-used first
 #   calc   live calculator (rofi-calc + qalc); Enter copies the result
 #   emoji  emoji search (rofi-emoji); Enter copies the emoji
 #   web    type, Enter: search the web in the default browser
-# Theme: ~/.config/rofi/launcher.rasi (colours follow hotaru-theme).
+#   󰒓      settings: pages of Hotaru Settings (hotaru-launcher-settings)
+#   󰐥      power: lock, log out, suspend, reboot, shut down (hotaru-launcher-power)
+# Theme: ~/.config/rofi/launcher.rasi (colours follow hotaru-theme; where it
+# opens is set in Hotaru Settings > Appearance > Launcher position).
 
 # toggle: a second press closes it
 if pgrep -x rofi >/dev/null; then
@@ -21,6 +24,8 @@ case "${1:-apps}" in
     calc)  show=calc ;;
     emoji) show=emoji ;;
     web)   show=web ;;
+    settings) show=settings ;;
+    power) show=power ;;
     *)     show=drun ;;
 esac
 
@@ -59,6 +64,8 @@ for m in calc emoji; do
     elif [[ $show == "$m" ]]; then show=drun; fi
 done
 modi+=",web:$HOME/.local/bin/hotaru-websearch"
+modi+=",settings:$HOME/.local/bin/hotaru-launcher-settings"
+modi+=",power:$HOME/.local/bin/hotaru-launcher-power"
 
 exec rofi -show "$show" \
     -modi "$modi" \

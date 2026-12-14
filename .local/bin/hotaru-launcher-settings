@@ -1,0 +1,25 @@
+#!/bin/bash
+# rofi script mode for hotaru-launcher's settings tab: opens Hotaru Settings
+# (SUPER+I) on the chosen page.
+if [[ -z "$1" ]]; then
+    printf '\0prompt\x1f󰒓\n'   # tab label: just the icon
+    printf '\0no-custom\x1ftrue\n'
+    e() { printf '%s\0icon\x1f%s\x1finfo\x1f%s\n' "$1" "$2" "$3"; }
+    e "Appearance"   preferences-desktop-theme              appearance
+    e "Wallpaper"    preferences-desktop-wallpaper          wallpaper
+    e "Windows"      preferences-system-windows             windows
+    e "Bar"          preferences-desktop-notification-bell  bar
+    e "Displays"     preferences-desktop-display            displays
+    e "Input"        preferences-desktop-peripherals        input
+    e "Power"        preferences-system-power-management    power
+    e "App themes"   preferences-desktop-color              apps
+    e "Terminal"     utilities-terminal                     terminal
+    e "Shortcuts"    preferences-desktop-keyboard-shortcuts shortcuts
+    e "Updates"      system-software-update                 updates
+    e "About"        help-about                             about
+    exit 0
+fi
+
+[[ -n "$ROFI_INFO" ]] || exit 0
+setsid -f "$HOME/.local/bin/hotaru-settings" --page "$ROFI_INFO" >/dev/null 2>&1
+exit 0

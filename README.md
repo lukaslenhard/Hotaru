@@ -135,7 +135,7 @@ wallpaper and the whole desktop recolours itself.
 | `.local/bin/hotaru-keys` | The `Super + H` shortcut sheet (also lists shortcuts for Settings) |
 | `.local/bin/hotaru-terminal` | Opens the default terminal; writes the terminal settings and palette into every installed terminal |
 | `.local/bin/hotaru-flyout`, `hotaru-flyout-open` | Bar flyouts: sound, Bluetooth, network, brightness, battery, media, updates |
-| `.local/bin/hotaru-launcher`, `hotaru-websearch` | App launcher (apps, calculator, emoji, web search) |
+| `.local/bin/hotaru-launcher`, `hotaru-websearch`, `hotaru-launcher-settings`, `hotaru-launcher-power` | App launcher (apps, calculator, emoji, web search, settings pages, power actions) |
 | `.local/bin/hotaru-hello` | Welcome app |
 | `.local/bin/hotaru-fetch` | Terminal greeting (`HOTARU_FETCH_PRIVATE=1` hides user, host and IP) |
 | `.local/bin/hotaru-btop` | Floating btop, opened by clicking the temperatures |

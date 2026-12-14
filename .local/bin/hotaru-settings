@@ -815,6 +815,16 @@ class HotaruWindow(Adw.ApplicationWindow):
         self.row_launcher_glass.connect("notify::active", lambda r, _: self.set(
             "launcher_glass", r.get_active()))
         gs.add(self.row_launcher_glass)
+        positions = list(ENGINE.LAUNCHER_POSITIONS.items())
+        row_pos = Adw.ComboRow(title="Launcher position",
+                               subtitle="Where the app launcher (Super+Space) opens",
+                               model=Gtk.StringList.new([v[0] for _, v in positions]))
+        pos_keys = [k for k, _ in positions]
+        cur = self.settings.get("launcher_position", "top-left")
+        row_pos.set_selected(pos_keys.index(cur) if cur in pos_keys else 0)
+        row_pos.connect("notify::selected",
+                        lambda r, _: self.set("launcher_position", pos_keys[r.get_selected()]))
+        gs.add(row_pos)
         page.add(gs)
         return page
 
@@ -4143,7 +4153,9 @@ class HotaruWindow(Adw.ApplicationWindow):
 
 class HotaruApp(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        # HANDLES_COMMAND_LINE: a second "hotaru-settings --page x" (the launcher's
+        # settings tab) hands its page to the window that is already open
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.css = Gtk.CssProvider()
         self.start_page = None
 
@@ -4158,13 +4170,22 @@ class HotaruApp(Adw.Application):
         win = self.get_active_window() or HotaruWindow(self)
         win.present()
 
+    def do_command_line(self, cmdline):
+        args = cmdline.get_arguments()
+        page = args[args.index("--page") + 1] if "--page" in args[:-1] else None
+        win = self.get_active_window()
+        if win is None:
+            self.start_page = page
+            self.activate()
+        else:
+            if page:
+                win.show_page(page)
+            win.present()
+        return 0
+
 
 if __name__ == "__main__":
     # hotaru-settings [--page appearance|wallpaper|windows|bar|input|displays|power|apps|lighting|terminal|shortcuts|about]
     argv = list(sys.argv)
-    app = HotaruApp()
-    if "--page" in argv:
-        i = argv.index("--page")
-        app.start_page = argv[i + 1] if i + 1 < len(argv) else None
-        del argv[i:i + 2]
+    app = HotaruApp()   # --page is read in do_command_line
     sys.exit(app.run(argv))

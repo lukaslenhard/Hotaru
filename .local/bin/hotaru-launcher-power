@@ -1,0 +1,25 @@
+#!/bin/bash
+# rofi script mode for hotaru-launcher's power tab: lock, log out, suspend,
+# reboot, shut down (same commands as the wlogout power menu, SUPER+X).
+if [[ -z "$1" ]]; then
+    printf '\0prompt\x1f󰐥\n'   # tab label: just the icon
+    printf '\0no-custom\x1ftrue\n'
+    e() { printf '%s\0icon\x1f%s\x1finfo\x1f%s\n' "$1" "$2" "$3"; }
+    e "Lock"      system-lock-screen lock
+    e "Log out"   system-log-out     logout
+    e "Suspend"   system-suspend     suspend
+    e "Reboot"    system-reboot      reboot
+    e "Shut down" system-shutdown    shutdown
+    exit 0
+fi
+
+case "$ROFI_INFO" in
+    lock)     cmd="loginctl lock-session" ;;
+    logout)   cmd="hyprctl dispatch 'hl.dsp.exit()'" ;;
+    suspend)  cmd="systemctl suspend" ;;
+    reboot)   cmd="systemctl reboot" ;;
+    shutdown) cmd="systemctl poweroff" ;;
+    *)        exit 0 ;;
+esac
+setsid -f sh -c "$cmd" >/dev/null 2>&1
+exit 0
