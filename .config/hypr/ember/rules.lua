@@ -180,7 +180,7 @@ hl.window_rule({
     float  = true,
     size   = "monitor_w*0.72 monitor_h*0.55",
     move   = "(monitor_w-window_w)/2 50",
-    workspace = "special:dropdown",
+    pin    = true,   -- opens on the current workspace; hidden ones are parked on special:dropdown (see binds.lua)
 })
 
 -- Pinned screenshots (hotaru-shot "Pin"): float on top of everything, everywhere
