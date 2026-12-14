@@ -2,9 +2,11 @@
 """hotaru-bar-edit: edit mode for the Hotaru 蛍 bar.
 
 Opened by right-clicking empty space in the bar (or Hotaru Settings > Bar > Edit
-layout). A copy of the bar covers the real one; its items wiggle and can be dragged
-between the bar's three sections, or onto "Hidden" to take them off the bar. The
-card next to it moves the bar to the top, bottom, left or right.
+layout). A copy of the bar is laid exactly over the real one: same place and size,
+waybar's own CSS, the items' current content, and a blurred screenshot of the bar as
+its background. Its items wiggle and can be dragged within and between the bar's
+three sections, or onto "Hidden" to take them off the bar. The card next to it moves
+the bar to the top, bottom, left or right.
 
     Enter / Done / click outside   save and reload the bar
     Esc / Cancel                   leave everything as it was
@@ -25,21 +27,33 @@ import copy  # noqa: E402
 import importlib.machinery  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
+import math  # noqa: E402
+import re  # noqa: E402
 import subprocess  # noqa: E402
+import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-gi.require_version("Gtk4LayerShell", "1.0")
 gi.require_version("Graphene", "1.0")
+gi.require_version("Gtk4LayerShell", "1.0")
 from gi.repository import Gdk, GLib, GObject, Graphene, Gtk  # noqa: E402
 from gi.repository import Gtk4LayerShell as LS  # noqa: E402
 
 HOME = Path.home()
+WAYBAR = HOME / ".config" / "waybar"
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
 PALETTE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "hotaru" / "palette.json"
 KOHAKU = {"base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "text": "e6dfcb",
           "subtext": "8a8372", "ember": "d0a06a", "gold": "e0b050", "red": "d0685a"}
+# waybar module -> the CSS id waybar gives it
+CSS_ID = {"custom/launcher": "custom-launcher", "hyprland/workspaces": "workspaces",
+          "hyprland/window": "window", "clock": "clock", "mpris": "mpris",
+          "custom/recording": "custom-recording", "group/sensors": "sensors",
+          "group/system": "system", "custom/updates": "custom-updates", "tray": "tray",
+          "custom/notifications": "custom-notifications", "custom/power": "custom-power"}
+COPY = "waybarcopy"   # the copy's CSS id; waybar's "window#waybar" rules are moved onto it
 
 
 def load_bar_module():
@@ -54,6 +68,20 @@ def load_bar_module():
 BAR = load_bar_module()
 
 
+def run(*cmd, timeout=2):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def hypr(what):
+    try:
+        return json.loads(run("hyprctl", what, "-j"))
+    except ValueError:
+        return []
+
+
 def palette():
     try:
         return {**KOHAKU, **json.loads(PALETTE.read_text())}
@@ -61,30 +89,89 @@ def palette():
         return dict(KOHAKU)
 
 
-def css(p):
+def waybar_config():
+    try:
+        text = (WAYBAR / "config.jsonc").read_text()
+        return json.loads(re.sub(r"^\s*//.*$", "", text, flags=re.M))
+    except (OSError, ValueError):
+        return {}
+
+
+# ── waybar's CSS, scoped to the copy ─────────────────────────────────────
+def scoped_waybar_css():
+    """colors.css + base.css + theme.css with every rule moved under #waybarcopy, so
+    the copy looks like the bar and the rest of the editor is left alone."""
+    src = ""
+    for name in ("colors.css", "base.css", "theme.css"):
+        try:
+            src += (WAYBAR / name).read_text() + "\n"
+        except OSError:
+            pass
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    out, i = [], 0
+    while i < len(src):
+        rest = src[i:]
+        stripped = rest.lstrip()
+        i += len(rest) - len(stripped)
+        if not stripped:
+            break
+        if stripped.startswith(("@define-color", "@import")):
+            end = src.index(";", i) + 1
+            if stripped.startswith("@define-color"):
+                out.append(src[i:end])
+            i = end
+            continue
+        open_ = src.find("{", i)
+        if open_ < 0:
+            break
+        depth, j = 1, open_ + 1
+        while j < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[j], 0)
+            j += 1
+        head, body = src[i:open_].strip(), src[open_:j]
+        i = j
+        if head.startswith("@"):            # @keyframes: as it is
+            out.append(head + " " + body)
+            continue
+        sels = []
+        for s in (p.strip() for p in head.split(",")):
+            if not s or s.startswith("tooltip"):
+                continue
+            if s.startswith("window#waybar"):
+                sels.append(f"#{COPY}" + s[len("window#waybar"):])
+            elif s == "*":
+                sels += [f"#{COPY}", f"#{COPY} *"]
+            else:
+                sels.append(f"#{COPY} {s}")
+        if sels:
+            out.append(", ".join(sels) + " " + body)
+    return "\n".join(out)
+
+
+def editor_css(p):
     def a(h, alpha):
         r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
         return f"rgba({r},{g},{b},{alpha})"
     return f"""
-    * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; }}
     window.edit {{ background: {a(p['base'], 0.35)}; }}
-    .strip {{ background: {a(p['base'], 0.94)}; border: 1px solid {a(p['ember'], 0.35)}; }}
-    .zone {{ border: 1px dashed {a(p['text'], 0.16)}; border-radius: 12px; padding: 4px;
-             min-width: 40px; min-height: 30px; }}
-    .zone.over {{ border-color: #{p['ember']}; background: {a(p['ember'], 0.10)}; }}
-    .zone-label {{ color: {a(p['text'], 0.35)}; font-size: 9pt; font-weight: 700; padding: 0 8px; }}
-    .chip {{ background: #{p['mantle']}; border: 1px solid {a(p['ember'], 0.30)};
-             border-radius: 10px; padding: 4px 12px; color: #{p['text']}; }}
-    .chip:hover {{ background: {a(p['ember'], 0.22)}; border-color: #{p['ember']}; }}
-    .chip.dragging {{ opacity: 0.25; }}
-    .chip .glyph {{ font-family: "MesloLGM Nerd Font Propo"; font-size: 13pt; color: #{p['ember']}; }}
-    .chip .name {{ font-size: 10pt; font-weight: 600; }}
+    #{COPY} button {{ box-shadow: none; min-width: 0; min-height: 0; outline: none; }}
+    .zone {{ border-radius: 10px; }}
+    .zone.empty {{ border: 1px dashed {a(p['text'], 0.25)}; min-width: 44px; min-height: 24px; }}
+    .zone.over {{ background: {a(p['ember'], 0.14)}; }}
+    .dragging {{ opacity: 0.25; }}
+    .card, .card * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; }}
     .card {{ background: {a(p['base'], 0.92)}; border: 1px solid {a(p['text'], 0.10)};
              border-radius: 22px; padding: 20px; color: #{p['text']}; }}
     .title {{ font-size: 14pt; font-weight: 800; color: #{p['ember']}; }}
     .hint {{ color: #{p['subtext']}; font-size: 10pt; }}
     .section {{ color: #{p['subtext']}; font-size: 9.5pt; font-weight: 700; }}
-    .hidden-zone {{ min-height: 46px; }}
+    .hidden-zone {{ border: 1px dashed {a(p['text'], 0.16)}; border-radius: 12px; padding: 4px;
+                    min-height: 46px; }}
+    .zone-label {{ color: {a(p['text'], 0.35)}; font-size: 9pt; font-weight: 700; padding: 0 8px; }}
+    .chip {{ background: #{p['mantle']}; border: 1px solid {a(p['ember'], 0.30)};
+             border-radius: 10px; padding: 4px 12px; color: #{p['text']}; }}
+    .chip .glyph {{ font-family: "MesloLGM Nerd Font Propo"; font-size: 13pt; color: #{p['ember']}; }}
+    .chip .name {{ font-size: 10pt; font-weight: 600; }}
     button.pos, button.act {{ background: {a(p['surface'], 0.9)}; border: 1px solid {a(p['text'], 0.08)};
              border-radius: 12px; padding: 6px 14px; color: #{p['text']}; box-shadow: none; }}
     button.pos:hover, button.act:hover {{ background: {a(p['ember'], 0.25)}; }}
@@ -93,25 +180,153 @@ def css(p):
     """
 
 
-class Wiggle(Gtk.Widget):
-    """Draws its child slightly rotated, rocking back and forth (GTK's CSS parses
-    transform/animation but doesn't apply them to widgets, so this does it by hand)."""
-    AMPLITUDE = 1.8   # degrees
-    PERIOD = 0.32     # seconds per rock
+# ── what the items show right now ────────────────────────────────────────
+class Content:
+    def __init__(self, cfg, monitor):
+        self.cfg, self.monitor = cfg, monitor
 
-    def __init__(self, child, phase):
-        super().__init__(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+    @staticmethod
+    def label(css_id, text, classes=()):
+        lab = Gtk.Label(label=text, css_classes=[c for c in classes if c])
+        lab.set_name(css_id)
+        return lab
+
+    def box(self, css_id, vert):
+        b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vert else Gtk.Orientation.HORIZONTAL)
+        b.set_name(css_id)
+        return b
+
+    def widget(self, mod, vert):
+        css_id = CSS_ID[mod]
+        fn = getattr(self, "w_" + css_id.replace("-", "_"), None)
+        try:
+            if fn:
+                return fn(css_id, vert)
+        except Exception:
+            pass
+        return self.label(css_id, BAR.MODULES[mod][1])
+
+    def w_custom_launcher(self, i, vert):
+        return self.label(i, "蛍")
+
+    def w_workspaces(self, i, vert):
+        conf = self.cfg.get("hyprland/workspaces", {})
+        icons = conf.get("format-icons", {})
+        ids = set(conf.get("persistent-workspaces", {}).get(self.monitor.get("name"), []))
+        windows = {}
+        for ws in hypr("workspaces"):
+            if ws.get("monitor") == self.monitor.get("name") and ws.get("id", 0) > 0:
+                ids.add(ws["id"])
+                windows[ws["id"]] = ws.get("windows", 0)
+        active = self.monitor.get("activeWorkspace", {}).get("id")
+        box = self.box(i, vert)
+        for n in sorted(ids) or [1]:
+            state = "active" if n == active else ("empty" if not windows.get(n) else "default")
+            box.append(Gtk.Button(label=icons.get(state, icons.get("default", str(n))),
+                                  css_classes=[state] if state != "default" else [],
+                                  can_focus=False, can_target=False))
+        return box
+
+    def w_window(self, i, vert):
+        if vert:
+            return self.label(i, "󰖯")
+        aw = hypr("activewindow")
+        title = (aw.get("title") if isinstance(aw, dict) else "") or "Desktop"
+        return self.label(i, title if len(title) <= 48 else title[:47] + "…")
+
+    def w_clock(self, i, vert):
+        lab = self.label(i, time.strftime("%H\n%M" if vert else "%H:%M"))
+        lab.set_justify(Gtk.Justification.CENTER)
+        return lab
+
+    def w_mpris(self, i, vert):
+        if vert:
+            return self.label(i, "󰎆")
+        meta = run("playerctl", "metadata", "--format", "{{title}} · {{artist}}").strip()
+        text = f"󰎆  {meta}" if meta else "󰎆"
+        return self.label(i, text if len(text) <= 42 else text[:41] + "…")
+
+    def w_custom_recording(self, i, vert):
+        return self.label(i, "󰑋")
+
+    def temp(self, key):
+        conf = self.cfg.get(key, {})
+        base = Path(conf.get("hwmon-path-abs", "/nonexistent"))
+        for hw in sorted(base.glob("hwmon*")) if base.is_dir() else []:
+            f = hw / conf.get("input-filename", "temp1_input")
+            if f.exists():
+                t = round(int(f.read_text()) / 1000)
+                return conf.get("format", "{temperatureC}°C").replace("{temperatureC}", str(t))
+        return None
+
+    def w_sensors(self, i, vert):
+        box = self.box(i, vert)
+        for key in self.cfg.get("group/sensors", {}).get("modules", []):
+            text = self.temp(key)
+            if text:
+                box.append(self.label("temperature", text, [key.split("#")[-1]]))
+        return box
+
+    def w_system(self, i, vert):
+        box = self.box(i, vert)
+        if list(Path("/sys/class/power_supply").glob("BAT*")):
+            box.append(self.label("battery", "󰁹"))
+        if list(Path("/sys/class/backlight").glob("*")):
+            box.append(self.label("backlight", "󰃠"))
+        vol = run("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")
+        muted = "MUTED" in vol
+        try:
+            level = float(vol.split()[1])
+        except (IndexError, ValueError):
+            level = 0.5
+        icon = "󰝟" if muted else ["󰕿", "󰖀", "󰕾"][min(2, int(level * 3))]
+        box.append(self.label("pulseaudio", icon, ["muted"] if muted else []))
+        conn = run("bluetoothctl", "devices", "Connected").strip().splitlines()
+        box.append(self.label("bluetooth", f"󰂱 {len(conn)}" if conn else "󰂯"))
+        eth = any(Path(p).read_text().strip() == "up"
+                  for p in Path("/sys/class/net").glob("e*/operstate"))
+        box.append(self.label("network", "󰈀" if eth else "󰤨"))
+        return box
+
+    def w_custom_updates(self, i, vert):
+        try:
+            st = json.loads(run(str(HOME / ".local/bin/hotaru-update"), "status", timeout=1.5))
+            return self.label(i, st.get("text", "󰚰"), [st.get("class", "")])
+        except ValueError:
+            return self.label(i, "󰚰")
+
+    def w_tray(self, i, vert):
+        return self.label(i, "󰀻")
+
+    def w_custom_notifications(self, i, vert):
+        return self.label(i, "󰂚")
+
+    def w_custom_power(self, i, vert):
+        return self.label(i, "⏻")
+
+
+# ── a widget that rocks its child back and forth ─────────────────────────
+class Wiggle(Gtk.Widget):
+    """GTK's CSS parses transform/animation but doesn't apply them to widgets, so the
+    rotation is done by hand. Long items rock less: their ends move ~3px at most."""
+    PERIOD = 0.30   # seconds per rock
+
+    def __init__(self, child, phase, vert=False):
+        super().__init__()
         self.set_layout_manager(Gtk.BinLayout())
+        if vert:
+            self.set_halign(Gtk.Align.FILL); self.set_valign(Gtk.Align.CENTER)
+        else:
+            self.set_valign(Gtk.Align.FILL); self.set_halign(Gtk.Align.CENTER)
         child.set_parent(self)
         self.child, self.phase, self.still = child, phase, False
         self.add_tick_callback(lambda w, _clock: (w.queue_draw(), True)[1])
 
     def do_snapshot(self, snapshot):
-        import math
         w, h = self.get_width(), self.get_height()
+        amplitude = min(2.2, math.degrees(math.atan(3.0 / (max(w, h) / 2 or 1))))
         t = GLib.get_monotonic_time() / 1e6
-        angle = 0.0 if self.still else self.AMPLITUDE * math.sin(
-            2 * math.pi * t / self.PERIOD + self.phase)
+        angle = 0.0 if self.still else amplitude * math.sin(2 * math.pi * t / self.PERIOD + self.phase)
         snapshot.save()
         snapshot.translate(Graphene.Point().init(w / 2, h / 2))
         snapshot.rotate(angle)
@@ -131,17 +346,28 @@ class Editor(Gtk.Application):
         self.win = None
 
     def do_activate(self):
-        if self.win:                       # a second right-click: toggle off (save)
+        if self.win:                       # opened again while open: save and close
             self.finish(save=True)
             return
         _, self.bar = BAR.load()
         self.bar = copy.deepcopy(self.bar)
+        self.start_position = self.bar["position"]
         self.layout = BAR.layout_of(self.bar)
         self.layout.setdefault("hidden", [])
-        self.provider = Gtk.CssProvider()
-        self.provider.load_from_string(css(palette()))
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), self.provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.cfg = waybar_config()
+
+        mons = hypr("monitors")
+        self.mon = next((m for m in mons if m.get("focused")), mons[0] if mons else {})
+        self.real = self.real_bar_geometry()
+        self.backdrop = self.snapshot_real_bar()
+        self.content = Content(self.cfg, self.mon)
+
+        disp = Gdk.Display.get_default()
+        for css in (editor_css(palette()), scoped_waybar_css(), self.backdrop_css()):
+            prov = Gtk.CssProvider()
+            prov.connect("parsing-error", lambda *_: None)   # waybar's GTK3-only bits
+            prov.load_from_string(css)
+            Gtk.StyleContext.add_provider_for_display(disp, prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         w = self.win = Gtk.Window(application=self, css_classes=["edit"], decorated=False)
         LS.init_for_window(w)
@@ -151,90 +377,152 @@ class Editor(Gtk.Application):
         LS.set_exclusive_zone(w, -1)
         for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
             LS.set_anchor(w, e, True)
-        mon = self.focused_monitor()
-        if mon:
-            LS.set_monitor(w, mon)
+        gl = disp.get_monitors()
+        gmon = next((gl.get_item(i) for i in range(gl.get_n_items())
+                     if gl.get_item(i).get_connector() == self.mon.get("name")), None)
+        if gmon:
+            LS.set_monitor(w, gmon)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.on_key)
         w.add_controller(keys)
-        # a click on the dimmed screen (not on the bar copy or the card) saves and closes
         click = Gtk.GestureClick()
         click.connect("released", self.on_backdrop_click)
         w.add_controller(click)
         self.build()
         w.present()
 
-    @staticmethod
-    def focused_monitor():
+    # ── the real bar ─────────────────────────────────────────────────────
+    def real_bar_geometry(self):
+        """(x, y, w, h) of waybar on this monitor, relative to the monitor."""
         try:
-            out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True,
-                                 text=True, timeout=3).stdout
-            name = next(m["name"] for m in json.loads(out) if m.get("focused"))
-        except (StopIteration, ValueError, OSError, subprocess.SubprocessError):
+            levels = json.loads(run("hyprctl", "layers", "-j"))[self.mon["name"]]["levels"]
+            l = next(l for lv in levels.values() for l in lv if l["namespace"] == "waybar")
+            return (l["x"] - self.mon["x"], l["y"] - self.mon["y"], l["w"], l["h"])
+        except (KeyError, StopIteration, ValueError, TypeError):
             return None
-        mons = Gdk.Display.get_default().get_monitors()
-        return next((mons.get_item(i) for i in range(mons.get_n_items())
-                     if mons.get_item(i).get_connector() == name), None)
+
+    def snapshot_real_bar(self):
+        """The bar's own background: a screenshot of it, smeared until its items are gone."""
+        if not self.real:
+            return None
+        x, y, w, h = self.real
+        raw, out = RUNTIME / "hotaru-bar-edit.png", RUNTIME / "hotaru-bar-edit-bg.png"
+        geo = f"{self.mon['x'] + x},{self.mon['y'] + y} {w}x{h}"
+        if subprocess.run(["grim", "-g", geo, str(raw)], capture_output=True).returncode:
+            return None
+        try:
+            from PIL import Image, ImageFilter
+            im = Image.open(raw).convert("RGB")
+            small = im.resize((max(1, w // 24), max(1, h // 6)) if w > h else
+                              (max(1, w // 6), max(1, h // 24)), Image.BILINEAR)
+            small.filter(ImageFilter.GaussianBlur(1)).resize((w, h), Image.BICUBIC).save(out)
+            return out
+        except Exception:
+            return None
+
+    def backdrop_css(self):
+        if not self.backdrop:
+            return ""
+        return (f"#{COPY}.at-real {{ background-image: url('file://{self.backdrop}');"
+                " background-size: 100% 100%; background-repeat: no-repeat; }")
+
+    def geometry(self, pos):
+        """Where the bar is (current position) or would be (another one)."""
+        scale = self.mon.get("scale", 1) or 1
+        mw, mh = int(self.mon.get("width", 1920) / scale), int(self.mon.get("height", 1080) / scale)
+        if pos == self.start_position and self.real:
+            return self.real
+        vert = pos in ("left", "right")
+        _, floating, _ = BAR.BAR_THEMES.get(self.bar["theme"], BAR.BAR_THEMES["islands"])
+        gap = self.bar["gap"] if floating else 0
+        ends = 14 if floating else 0
+        thick = 45 if vert else 33
+        if self.real and (self.real[2] < self.real[3]) == vert:
+            thick = self.real[2] if vert else self.real[3]
+        if pos == "top":
+            return (ends, gap, mw - 2 * ends, thick)
+        if pos == "bottom":
+            return (ends, mh - gap - thick, mw - 2 * ends, thick)
+        if pos == "left":
+            return (gap, ends, thick, mh - 2 * ends)
+        return (mw - gap - thick, ends, thick, mh - 2 * ends)
 
     # ── layout ───────────────────────────────────────────────────────────
     def build(self):
         pos = self.bar["position"]
         vert = pos in ("left", "right")
         along = Gtk.Orientation.VERTICAL if vert else Gtk.Orientation.HORIZONTAL
-        across = Gtk.Orientation.HORIZONTAL if vert else Gtk.Orientation.VERTICAL
+        x, y, w, h = self.geometry(pos)
+        scale = self.mon.get("scale", 1) or 1
+        mw, mh = int(self.mon.get("width", 1920) / scale), int(self.mon.get("height", 1080) / scale)
 
-        # the bar copy: full length at the bar's edge, three drop zones
-        strip = Gtk.CenterBox(orientation=along, css_classes=["strip"])
-        thick = max(int(self.bar["height"]), 30) + 12
-        if vert:
-            strip.set_size_request(thick + 40, -1)
-        else:
-            strip.set_size_request(-1, thick)
+        strip = Gtk.CenterBox(orientation=along, halign=Gtk.Align.START, valign=Gtk.Align.START)
+        strip.set_name(COPY)
+        strip.add_css_class(pos)
+        if pos == self.start_position and self.backdrop:
+            strip.add_css_class("at-real")
+        strip.set_margin_start(x)
+        strip.set_margin_top(y)
+        strip.set_size_request(w, h)
         for i, name in enumerate(BAR.SECTIONS):
             zone = self.zone(name, along, vert)
-            zone.set_margin_top(6); zone.set_margin_bottom(6)
-            zone.set_margin_start(6); zone.set_margin_end(6)
             (strip.set_start_widget, strip.set_center_widget, strip.set_end_widget)[i](zone)
         self.strip = strip
 
-        card = self.card(vert)
-        self.cardw = card
-        outer = Gtk.Box(orientation=across, spacing=24)
-        holder = Gtk.Box(orientation=across, hexpand=True, vexpand=True)
-        card.set_halign(Gtk.Align.CENTER)
-        card.set_valign(Gtk.Align.CENTER)
-        holder.append(card)
-        first = pos in ("top", "left")
-        for widget in ((strip, holder) if first else (holder, strip)):
-            outer.append(widget)
-        self.win.set_child(outer)
+        card = self.cardw = self.card()
+        if pos == "top":
+            card.set_valign(Gtk.Align.START); card.set_halign(Gtk.Align.CENTER)
+            card.set_margin_top(y + h + 60)
+        elif pos == "bottom":
+            card.set_valign(Gtk.Align.END); card.set_halign(Gtk.Align.CENTER)
+            card.set_margin_bottom(mh - y + 60)
+        elif pos == "left":
+            card.set_halign(Gtk.Align.START); card.set_valign(Gtk.Align.CENTER)
+            card.set_margin_start(x + w + 60)
+        else:
+            card.set_halign(Gtk.Align.END); card.set_valign(Gtk.Align.CENTER)
+            card.set_margin_end(mw - x + 60)
+
+        root = Gtk.Overlay()
+        root.set_child(Gtk.Box(hexpand=True, vexpand=True))
+        root.add_overlay(strip)
+        root.add_overlay(card)
+        self.win.set_child(root)
 
     def zone(self, name, orientation, vert):
-        box = Gtk.Box(orientation=orientation, spacing=6, css_classes=["zone"])
+        box = Gtk.Box(orientation=orientation, spacing=int(self.cfg.get("spacing", 8)),
+                      css_classes=["zone"])
         if name == "center":
-            box.set_halign(Gtk.Align.CENTER)
-            box.set_valign(Gtk.Align.CENTER)
+            box.set_halign(Gtk.Align.CENTER) if not vert else box.set_valign(Gtk.Align.CENTER)
         for i, mod in enumerate(self.layout[name]):
-            box.append(self.chip(mod, i, compact=vert))
+            box.append(self.item(mod, i, vert))
         if not self.layout[name]:
-            box.append(Gtk.Label(label={"left": "start", "center": "middle",
-                                        "right": "end"}[name], css_classes=["zone-label"]))
+            box.add_css_class("empty")
         self.drop_target(box, name, orientation)
         return box
 
-    def chip(self, mod, index, compact=False):
+    def item(self, mod, index, vert):
+        """A bar item as it looks in the bar, wiggling, draggable."""
+        inner = self.content.widget(mod, vert)
+        inner.set_tooltip_text(BAR.MODULES[mod][0])
+        return self.draggable(Wiggle(inner, phase=index * 1.9, vert=vert), inner, mod)
+
+    def chip(self, mod, index):
+        """A hidden item in the card: icon + name."""
         label, glyph = BAR.MODULES[mod]
         box = Gtk.Box(spacing=8, css_classes=["chip"])
         box.append(Gtk.Label(label=glyph, css_classes=["glyph"]))
-        if not compact:
-            box.append(Gtk.Label(label=label, css_classes=["name"]))
-        box.set_tooltip_text(label)
-        wig = Wiggle(box, phase=index * 1.7)
+        box.append(Gtk.Label(label=label, css_classes=["name"]))
+        wig = Wiggle(box, phase=index * 1.9)
+        wig.set_valign(Gtk.Align.CENTER)
+        return self.draggable(wig, box, mod)
+
+    def draggable(self, wig, inner, mod):
         wig.module = mod
         src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
         src.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(mod))
-        src.connect("drag-begin", self.on_drag_begin, box, wig)
-        src.connect("drag-end", lambda *_: (box.remove_css_class("dragging"),
+        src.connect("drag-begin", self.on_drag_begin, inner, wig)
+        src.connect("drag-end", lambda *_: (inner.remove_css_class("dragging"),
                                             setattr(wig, "still", False)))
         wig.add_controller(src)
         return wig
@@ -246,12 +534,12 @@ class Editor(Gtk.Application):
         t.connect("drop", self.on_drop, box, name, orientation)
         box.add_controller(t)
 
-    def card(self, vert):
+    def card(self):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["card"])
         card.set_size_request(520, -1)
         card.append(Gtk.Label(label="Edit the bar", css_classes=["title"], xalign=0))
         card.append(Gtk.Label(
-            label="Drag the items to sort them, or onto Hidden to take them off the bar.",
+            label="Drag the items in the bar to sort them, or onto Hidden to take them off it.",
             css_classes=["hint"], xalign=0, wrap=True))
 
         card.append(Gtk.Label(label="POSITION", css_classes=["section"], xalign=0))
@@ -264,8 +552,7 @@ class Editor(Gtk.Application):
 
         card.append(Gtk.Label(label="HIDDEN", css_classes=["section"], xalign=0))
         hidden = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=4,
-                             column_spacing=6, row_spacing=6,
-                             css_classes=["zone", "hidden-zone"])
+                             column_spacing=6, row_spacing=6, css_classes=["hidden-zone"])
         for i, mod in enumerate(self.layout["hidden"]):
             hidden.append(self.chip(mod, i))
         if not self.layout["hidden"]:
@@ -288,24 +575,24 @@ class Editor(Gtk.Application):
         return card
 
     # ── events ───────────────────────────────────────────────────────────
-    def on_drag_begin(self, src, drag, box, wig):
-        src.set_icon(Gtk.WidgetPaintable.new(box), 20, 14)
-        box.add_css_class("dragging")
+    def on_drag_begin(self, src, drag, inner, wig):
+        src.set_icon(Gtk.WidgetPaintable.new(inner), inner.get_width() // 2, inner.get_height() // 2)
+        inner.add_css_class("dragging")
         wig.still = True
 
     def on_drop(self, target, value, x, y, box, name, orientation):
         mod = value
-        # where in the zone: count the chips whose middle lies before the pointer
+        # where in the zone: count the items whose middle lies before the pointer
         index = 0
+        horiz = orientation == Gtk.Orientation.HORIZONTAL
         for child in self.children(box):
             if getattr(child, "module", None) in (None, mod):
                 continue
             ok, rect = child.compute_bounds(box)
             if not ok:
                 continue
-            mid = (rect.get_x() + rect.get_width() / 2 if orientation == Gtk.Orientation.HORIZONTAL
-                   else rect.get_y() + rect.get_height() / 2)
-            if (x if orientation == Gtk.Orientation.HORIZONTAL else y) > mid:
+            mid = rect.get_x() + rect.get_width() / 2 if horiz else rect.get_y() + rect.get_height() / 2
+            if (x if horiz else y) > mid:
                 index += 1
         for sec in (*BAR.SECTIONS, "hidden"):
             if mod in self.layout[sec]:
@@ -318,9 +605,7 @@ class Editor(Gtk.Application):
     def children(box):
         out, c = [], box.get_first_child()
         while c:
-            # FlowBox wraps each chip in a FlowBoxChild
-            inner = c.get_child() if isinstance(c, Gtk.FlowBoxChild) else c
-            out.append(inner)
+            out.append(c.get_child() if isinstance(c, Gtk.FlowBoxChild) else c)
             c = c.get_next_sibling()
         return out
 
@@ -346,8 +631,7 @@ class Editor(Gtk.Application):
         return False
 
     def on_backdrop_click(self, gesture, _n, x, y):
-        picked = self.win.pick(x, y, Gtk.PickFlags.DEFAULT)
-        w = picked
+        w = self.win.pick(x, y, Gtk.PickFlags.DEFAULT)
         while w is not None:
             if w in (self.strip, self.cardw):
                 return
