@@ -356,9 +356,16 @@ class HotaruWindow(Adw.ApplicationWindow):
         self._save_source = None
 
         self.toasts = Adw.ToastOverlay()
-        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
-        for name, _title, _icon, builder in self.PAGES:
-            self.stack.add_named(getattr(self, builder)(), name)
+        # Not homogeneous: only the visible page is measured, not all of them.
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
+                               hhomogeneous=False, vhomogeneous=False)
+        # Startup: build just Appearance (sync_sensitivity/refresh_palette use its
+        # widgets) and the page asked for; the rest follow once the window is up.
+        self._built = set()
+        names = [n for n, *_ in self.PAGES]
+        start = app.start_page if app.start_page in names else "appearance"
+        for name in dict.fromkeys(["appearance", start]):
+            self.build_page(name)
 
         # sidebar
         self.nav = Gtk.ListBox(css_classes=["navigation-sidebar"])
@@ -388,7 +395,29 @@ class HotaruWindow(Adw.ApplicationWindow):
         self.sync_sensitivity()
         self.refresh_palette()
         self._loading = False
-        self.show_page(app.start_page or "appearance")
+        self.show_page(start)
+        GLib.timeout_add(120, self._build_rest)
+
+    def build_page(self, name):
+        """Build a page the first time it is needed (or by _build_rest)."""
+        if name in self._built:
+            return
+        self._built.add(name)
+        builder = dict((n, b) for n, _t, _i, b in self.PAGES)[name]
+        loading, self._loading = self._loading, True
+        try:
+            self.stack.add_named(getattr(self, builder)(), name)
+        finally:
+            self._loading = loading
+
+    def _build_rest(self):
+        """Build the remaining pages one per main-loop pass, after the first frame."""
+        for name, *_ in self.PAGES:
+            if name not in self._built:
+                self.build_page(name)
+                GLib.idle_add(self._build_rest, priority=GLib.PRIORITY_LOW)
+                return False
+        return False
 
     def show_page(self, name):
         names = [n for n, *_ in self.PAGES]
@@ -399,6 +428,7 @@ class HotaruWindow(Adw.ApplicationWindow):
     def on_nav(self, _box, row):
         if row is None:
             return
+        self.build_page(row.page)
         self.stack.set_visible_child_name(row.page)
         self.content_title.set_title(dict((n, t) for n, t, *_ in self.PAGES)[row.page])
         if row.page == "lighting" and getattr(self, "_rgb_detect", None):
