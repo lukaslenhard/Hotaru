@@ -131,7 +131,7 @@ hl.layer_rule({
     animation = "fade",
 })
 
--- the dock animates itself (magnify, autohide): the compositor only fades it in
+-- the dock animates itself (magnify, hiding): the compositor only fades it in
 hl.layer_rule({
     name  = "dock-anim",
     match = { namespace = "^hotaru-dock$" },

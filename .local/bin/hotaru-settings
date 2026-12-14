@@ -2202,16 +2202,55 @@ class HotaruWindow(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title="Dock",
                                  description="Apps at the bottom of the screen. Drag icons to reorder them, "
                                              "drag one up out of the dock to remove it; right-click for more.")
-        g.add(self.d_switch("dock.enabled", True, "Show the dock"))
-        g.add(self.d_spin("dock.size", 50, "Icon size", 28, 96, 2))
-        g.add(self.d_switch("dock.magnify", True, "Magnification", "Icons grow under the pointer"))
-        g.add(self.d_combo("dock.zoom", 1.8, "Magnified size",
-                           [(1.4, "Small"), (1.8, "Medium"), (2.2, "Large")]))
-        g.add(self.d_switch("dock.autohide", False, "Hide automatically",
-                            "Slides away; move the pointer to the bottom edge to bring it back"))
-        g.add(self.d_combo("dock.monitor", "", "Screen", [("", "Largest screen")] + [
-            (m.get("name"), f'{m.get("name")}  ·  {m.get("width")}×{m.get("height")}')
-            for m in self.desk_monitors()]))
+        on = self.d_switch("dock.enabled", True, "Dock", "Off: the dock doesn't run at all")
+        g.add(on)
+        # the old on/off "autohide" becomes a mode
+        mode = self.d_get("dock.mode", "autohide" if self.d_get("dock.autohide", False) else "reserve")
+        modes = [
+            ("reserve", "Keep room for it", "Windows stop above the dock"),
+            ("float", "Float above windows", "Windows reach the bottom edge and go under the dock"),
+            ("dodge", "Hide when a window covers it",
+             "Comes back when the pointer touches the bottom edge or the windows move away"),
+            ("autohide", "Always hide", "Slides away; touch the bottom edge to bring it back"),
+        ]
+        values = [v for v, *_ in modes]
+        mode_row = Adw.ComboRow(title="Windows", subtitle=modes[values.index(mode)][2] if mode in values else "",
+                                model=Gtk.StringList.new([lbl for _, lbl, _ in modes]))
+        mode_row.set_selected(values.index(mode) if mode in values else 0)
+
+        def mode_changed(w, _):
+            m = modes[w.get_selected()]
+            w.set_subtitle(m[2])
+            if not self._loading:
+                self.desk.setdefault("dock", {}).pop("autohide", None)
+            self.d_set("dock.mode", m[0])
+        mode_row.connect("notify::selected", mode_changed)
+        magnify = self.d_switch("dock.magnify", True, "Magnification", "Icons grow under the pointer")
+        zoom = self.d_combo("dock.zoom", 1.8, "Magnified size",
+                            [(1.4, "Small"), (1.8, "Medium"), (2.2, "Large")])
+        rows = [mode_row, self.d_spin("dock.size", 50, "Icon size", 28, 96, 2), magnify, zoom,
+                self.d_combo("dock.monitor", "", "Screen", [("", "Largest screen")] + [
+                    (m.get("name"), f'{m.get("name")}  ·  {m.get("width")}×{m.get("height")}')
+                    for m in self.desk_monitors()])]
+        for r in rows:
+            g.add(r)
+
+        def sync(*_):
+            for r in rows:
+                r.set_sensitive(on.get_active())
+            zoom.set_sensitive(on.get_active() and magnify.get_active())
+        on.connect("notify::active", sync)
+        magnify.connect("notify::active", sync)
+        sync()
+
+        def start_dock(w, _):
+            # off: the dock sees it in desktop.json and quits; on: start it once
+            # the debounced save is on disk (a second start just finds the first)
+            if w.get_active() and not self._loading:
+                GLib.timeout_add(800, lambda: subprocess.Popen(
+                    [str(BIN / "hotaru-dock")], start_new_session=True, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) and False)
+        on.connect("notify::active", start_dock)
         page.add(g)
 
         g = Adw.PreferencesGroup(title="Desktop icons",
