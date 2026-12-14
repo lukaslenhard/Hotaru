@@ -64,6 +64,13 @@ import time
 from pathlib import Path
 
 HOME = Path.home()
+
+
+def openrgb_bin():
+    """Your own OpenRGB build in ~/.local/bin (e.g. one that knows a newer keyboard)
+    before the system one: Hyprland's autostart has no ~/.local/bin in PATH."""
+    own = HOME / ".local" / "bin" / "openrgb"
+    return str(own) if os.access(own, os.X_OK) else shutil.which("openrgb")
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
 PALETTE = CACHE / "hotaru" / "palette.json"
 SETTINGS = HOME / ".config" / "hotaru" / "settings.json"
@@ -831,7 +838,7 @@ class Daemon:
             return SDK()
         except ConnectionRefusedError:
             pass   # nobody listens: start a server, unless an OpenRGB is already running
-        if not shutil.which("openrgb"):
+        if not openrgb_bin():
             raise RuntimeError("OpenRGB is not installed (sudo pacman -S openrgb)")
         if self.server is None or self.server.poll() is not None:
             # two OpenRGBs would probe the SMBus at the same time: never start a second one
@@ -840,7 +847,7 @@ class Daemon:
                                    "in OpenRGB (SDK Server tab) or close OpenRGB")
             status(state="starting", text="Starting the OpenRGB server…")
             log("starting openrgb --server")
-            self.server = subprocess.Popen(["openrgb", "--server"],
+            self.server = subprocess.Popen([openrgb_bin(), "--server"],
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                            start_new_session=True)
         for _ in range(120):   # detection takes a few seconds
@@ -1044,7 +1051,7 @@ def list_devices():
             sdk.close()
     except OSError:
         pass
-    r = subprocess.run(["openrgb", "--list-detailed"], capture_output=True, text=True, timeout=90)
+    r = subprocess.run([openrgb_bin(), "--list-detailed"], capture_output=True, text=True, timeout=90)
     if r.returncode != 0:
         raise RuntimeError(f"openrgb exited {r.returncode}: {r.stderr.strip()[-200:]}")
     out = []
@@ -1072,7 +1079,7 @@ def main(argv):
                 return 1
             print(colour)
             return 0
-        if not shutil.which("openrgb"):
+        if not openrgb_bin():
             print("hotaru-rgb: OpenRGB is not installed (sudo pacman -S openrgb)", file=sys.stderr)
             return 1 if "--list" in argv else 0
         if "--list" in argv:
