@@ -635,24 +635,22 @@ def gtk_adwaita(p):
 
 
 def gtk_scroll_css(p):
-    """No scrollbars: an edge that can scroll further gets a soft fade and an accent
-    hairline instead. GTK only draws a scrolled window's undershoot node on the sides
+    """No scrollbars: an edge that can scroll further gets a soft fade instead. GTK only draws a scrolled window's undershoot node on the sides
     where there is more to scroll, so the hint disappears at the ends."""
     def rgba(hexc, alpha):
         h = hexc.lstrip("#")
         return f"rgba({int(h[0:2], 16)}, {int(h[2:4], 16)}, {int(h[4:6], 16)}, {alpha})"
-    glow, shade = rgba(p["ember"], 0.22), rgba(p["base"], 0.7)
+    shade = rgba(p["base"], 0.6)
     css = [f"/* {HEADER} */",
            "scrollbar, scrollbar * { opacity: 0; min-width: 0; min-height: 0; margin: 0;"
            " padding: 0; border: none; background: none; box-shadow: none; }"]
-    # GTK draws the undershoot as a 40px strip along that edge: a soft accent glow
-    # over a darker shade, both fading out inwards
+    # GTK draws the undershoot as a 40px strip along that edge: content fades out
+    # into the window colour there
     for side, to in (("top", "bottom"), ("bottom", "top"), ("left", "right"), ("right", "left")):
         css.append(
             f"scrolledwindow > undershoot.{side} {{ box-shadow: none; padding: 0;"
             f" background-color: transparent; background-repeat: no-repeat;"
-            f" background-image: linear-gradient(to {to}, {glow}, transparent 60%),"
-            f" linear-gradient(to {to}, {shade}, transparent); }}")
+            f" background-image: linear-gradient(to {to}, {shade}, transparent); }}")
     return "\n".join(css) + "\n"
 
 
