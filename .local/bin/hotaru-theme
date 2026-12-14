@@ -606,6 +606,8 @@ def gtk_adwaita(p):
         "headerbar_backdrop_color": p["mantle"],
         "sidebar_bg_color": p["base"], "sidebar_fg_color": p["text"],
         "secondary_sidebar_bg_color": p["base"], "secondary_sidebar_fg_color": p["text"],
+        # unfocused windows: same as focused, or libadwaita's solid default shows
+        "sidebar_backdrop_color": p["base"], "secondary_sidebar_backdrop_color": p["base"],
         "card_bg_color": card, "card_fg_color": p["text"],
         "dialog_bg_color": p["mantle"], "dialog_fg_color": p["text"],
         "popover_bg_color": p["mantle"], "popover_fg_color": p["text"],
@@ -617,7 +619,9 @@ def gtk_adwaita(p):
     if o < 1.0:
         surf = {"window_bg_color": o, "view_bg_color": o, "headerbar_bg_color": o - 0.08,
                 "headerbar_backdrop_color": o - 0.08, "sidebar_bg_color": o - 0.1,
-                "secondary_sidebar_bg_color": o - 0.06, "dialog_bg_color": o + 0.1,
+                "sidebar_backdrop_color": o - 0.1,
+                "secondary_sidebar_bg_color": o - 0.06, "secondary_sidebar_backdrop_color": o - 0.06,
+                "dialog_bg_color": o + 0.1,
                 "popover_bg_color": o + 0.1}
         for k, alpha in surf.items():
             named[k] = a(named[k], min(1.0, max(0.2, alpha)))

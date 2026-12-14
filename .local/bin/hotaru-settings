@@ -340,6 +340,8 @@ def palette_css(p):
     @define-color popover_bg_color  {bg('mantle', 0.1)};
     @define-color dialog_bg_color   {bg('mantle', 0.1)};
     @define-color sidebar_bg_color  {bg('mantle', -0.1)};
+    @define-color sidebar_backdrop_color {bg('mantle', -0.1)};
+    @define-color headerbar_backdrop_color {bg('base', -0.08)};
     .swatch {{ border-radius: 10px; min-width: 44px; min-height: 44px;
                border: 1px solid alpha(#{p['text']}, 0.10); }}
     .swatch-label {{ font-size: 0.8em; color: #{p['subtext']}; }}
