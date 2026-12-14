@@ -89,12 +89,29 @@ def palette():
         return dict(KOHAKU)
 
 
-def waybar_config():
+def read_jsonc(path):
     try:
-        text = (WAYBAR / "config.jsonc").read_text()
-        return json.loads(re.sub(r"^\s*//.*$", "", text, flags=re.M))
+        return json.loads(re.sub(r"^\s*//.*$", "", path.read_text(), flags=re.M))
     except (OSError, ValueError):
         return {}
+
+
+def deep_merge(base, top):
+    out = dict(base)
+    for k, v in top.items():
+        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def waybar_config():
+    """config.jsonc with its includes merged in as waybar does it (the main file wins),
+    so the copy gets the per-position formats from the generated bar.jsonc."""
+    main = read_jsonc(WAYBAR / "config.jsonc")
+    merged = {}
+    for inc in main.get("include", []):
+        merged = deep_merge(merged, read_jsonc(Path(os.path.expanduser(inc)) if inc.startswith("~")
+                                               else WAYBAR / inc))
+    return deep_merge(merged, main)
 
 
 # ── waybar's CSS, scoped to the copy ─────────────────────────────────────
@@ -364,11 +381,14 @@ class Editor(Gtk.Application):
         self.content = Content(self.cfg, self.mon)
 
         disp = Gdk.Display.get_default()
+        provs = []
         for css in (editor_css(palette()), scoped_waybar_css(), self.backdrop_css()):
-            prov = self.bd_prov = Gtk.CssProvider()      # the last one: the backdrop
+            prov = Gtk.CssProvider()
             prov.connect("parsing-error", lambda *_: None)   # waybar's GTK3-only bits
             prov.load_from_string(css)
             Gtk.StyleContext.add_provider_for_display(disp, prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            provs.append(prov)
+        _, self.wb_prov, self.bd_prov = provs
 
         w = self.win = Gtk.Window(application=self, css_classes=["edit"], decorated=False)
         LS.init_for_window(w)
@@ -639,6 +659,11 @@ class Editor(Gtk.Application):
         self.real = self.real_bar_geometry()
         self.backdrop = self.snapshot_real_bar()
         self.bd_prov.load_from_string(self.backdrop_css())
+        # the bar's CSS and config change with its position (hotaru-bar rewrote
+        # theme.css and bar.jsonc): read them again so the copy matches the new bar
+        self.wb_prov.load_from_string(scoped_waybar_css())
+        self.cfg = waybar_config()
+        self.content = Content(self.cfg, self.mon)
         self.win.add_css_class("edit")
         self.build()
         self.moving = False
