@@ -6,6 +6,10 @@
 @import "ember.rasi"
 
 window {
+    location:      northwest;   /* top-left, under the bar's 蛍 button */
+    anchor:        northwest;
+    x-offset:      8px;
+    y-offset:      8px;
     width:         900px;
     border-radius: 26px;
 }
