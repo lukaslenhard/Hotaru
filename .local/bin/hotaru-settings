@@ -329,6 +329,7 @@ class HotaruWindow(Adw.ApplicationWindow):
         ("windows", "Windows", "focus-windows-symbolic", "page_windows"),
         ("bar", "Bar", "view-continuous-symbolic", "page_bar"),
         ("desktop", "Desktop", "user-desktop-symbolic", "page_desktop"),
+        ("dock", "Dock", "view-app-grid-symbolic", "page_dock"),
         ("defaults", "Default apps", "starred-symbolic", "page_defaults"),
         ("input", "Input", "input-mouse-symbolic", "page_input"),
         ("displays", "Displays", "monitor-symbolic", "page_displays"),
@@ -2239,6 +2240,31 @@ class HotaruWindow(Adw.ApplicationWindow):
                            [("right", "Right"), ("left", "Left")]))
         page.add(g)
 
+        g = Adw.PreferencesGroup(title="Desktop icons",
+                                 description="The files in your Desktop folder, on the wallpaper. "
+                                             "Double-click opens, drag to arrange, right-click for more.")
+        g.add(self.d_switch("icons.enabled", True, "Show desktop icons"))
+        g.add(self.d_combo("icons.size", "medium", "Icon size",
+                           [("small", "Small"), ("medium", "Medium"), ("large", "Large")]))
+        g.add(self.d_switch("icons.trash", True, "Trash"))
+        g.add(self.d_switch("icons.home", False, "Home folder"))
+        mons = [(m.get("name"), f'{m.get("name")}  ·  {m.get("width")}×{m.get("height")}')
+                for m in self.desk_monitors()]
+        g.add(self.d_combo("icons.monitor", "", "Screen", [("", "Largest screen")] + mons))
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Tools")
+        g.add(self.launch_row("Workspace overview", "SUPER+A  ·  3 fingers up",
+                              [str(bin_ / "hotaru-overview")]))
+        g.add(self.launch_row("Clipboard history", "SUPER+V  ·  Alt+Del removes an entry",
+                              [str(Path.home() / ".config/hypr/scripts/clipboard.sh")]))
+        g.add(Adw.ActionRow(title="Dropdown terminal", subtitle="SUPER+^ shows and hides it"))
+        page.add(g)
+        return page
+
+    # ── dock ─────────────────────────────────────────────────────────────
+    def page_dock(self):
+        page = Adw.PreferencesPage()
         g = Adw.PreferencesGroup(title="Dock",
                                  description="Apps at the bottom of the screen. Drag icons to reorder them, "
                                              "drag one up out of the dock to remove it; right-click for more.")
@@ -2293,26 +2319,6 @@ class HotaruWindow(Adw.ApplicationWindow):
         on.connect("notify::active", start_dock)
         page.add(g)
 
-        g = Adw.PreferencesGroup(title="Desktop icons",
-                                 description="The files in your Desktop folder, on the wallpaper. "
-                                             "Double-click opens, drag to arrange, right-click for more.")
-        g.add(self.d_switch("icons.enabled", True, "Show desktop icons"))
-        g.add(self.d_combo("icons.size", "medium", "Icon size",
-                           [("small", "Small"), ("medium", "Medium"), ("large", "Large")]))
-        g.add(self.d_switch("icons.trash", True, "Trash"))
-        g.add(self.d_switch("icons.home", False, "Home folder"))
-        mons = [(m.get("name"), f'{m.get("name")}  ·  {m.get("width")}×{m.get("height")}')
-                for m in self.desk_monitors()]
-        g.add(self.d_combo("icons.monitor", "", "Screen", [("", "Largest screen")] + mons))
-        page.add(g)
-
-        g = Adw.PreferencesGroup(title="Tools")
-        g.add(self.launch_row("Workspace overview", "SUPER+A  ·  3 fingers up",
-                              [str(bin_ / "hotaru-overview")]))
-        g.add(self.launch_row("Clipboard history", "SUPER+V  ·  Alt+Del removes an entry",
-                              [str(Path.home() / ".config/hypr/scripts/clipboard.sh")]))
-        g.add(Adw.ActionRow(title="Dropdown terminal", subtitle="SUPER+^ shows and hides it"))
-        page.add(g)
         return page
 
     # ── default apps ─────────────────────────────────────────────────────

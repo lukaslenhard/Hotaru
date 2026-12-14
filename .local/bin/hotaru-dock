@@ -775,7 +775,7 @@ class Dock(Gtk.Widget):
         act("unpin", lambda key: self.set_pinned(key, False), "s")
         act("quit", lambda key: self.with_item(key, self.quit), "s")
         act("emptytrash", lambda _: subprocess.Popen(["gio", "trash", "--empty"]))
-        act("settings", lambda _: subprocess.Popen([str(BIN / "hotaru-settings"), "--page", "desktop"],
+        act("settings", lambda _: subprocess.Popen([str(BIN / "hotaru-settings"), "--page", "dock"],
                                                    start_new_session=True))
         self.insert_action_group("dock", grp)
 
