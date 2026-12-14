@@ -179,8 +179,7 @@ hl.window_rule({
     match  = { class = "^hotaru-dropdown$" },
     float  = true,
     size   = "monitor_w*0.72 monitor_h*0.55",
-    move   = "(monitor_w-window_w)/2 50",
-    pin    = true,   -- opens on the current workspace; hidden ones are parked on special:dropdown (see binds.lua)
+    workspace = "special:dropdown silent",   -- opens parked; ember/dropdown.lua slides it in from the bar's edge
 })
 
 -- Pinned screenshots (hotaru-shot "Pin"): float on top of everything, everywhere

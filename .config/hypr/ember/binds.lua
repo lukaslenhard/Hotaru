@@ -103,31 +103,9 @@ b(M .. " + CTRL + left",  hl.dsp.focus({ workspace = "e-1" }), { desc = "Previou
 b(M .. " + S",           hl.dsp.workspace.toggle_special("scratch"),           { desc = "Scratchpad" })
 b(M .. " + ALT + S",     hl.dsp.window.move({ workspace = "special:scratch" }), { desc = "Send to scratchpad" })
 
--- Dropdown terminal on the key left of 1 (^ on German, ` on US keyboards).
--- Shown as a pinned float on the current workspace, parked on special:dropdown
--- when hidden: never opening the special workspace avoids its blur and dim.
-local function dropdown()
-    for _, w in ipairs(hl.get_windows()) do
-        if w.class == "hotaru-dropdown" then
-            local win = "address:" .. w.address
-            if w.workspace and w.workspace.special then         -- hidden: bring it here
-                local here = hl.get_active_workspace()
-                if not here then return end
-                hl.dispatch(hl.dsp.window.move({ workspace = here.id, follow = false, window = win }))
-                hl.dispatch(hl.dsp.window.pin({ action = "enable", window = win }))
-                hl.dispatch(hl.dsp.focus({ window = win }))
-            elseif not w.active then                             -- shown but unfocused: focus it
-                hl.dispatch(hl.dsp.focus({ window = win }))
-            else                                                 -- shown and focused: hide it
-                hl.dispatch(hl.dsp.window.pin({ action = "disable", window = win }))
-                hl.dispatch(hl.dsp.window.move({ workspace = "special:dropdown", follow = false, window = win }))
-            end
-            return
-        end
-    end
-    hl.exec_cmd(terminal .. " --class hotaru-dropdown")
-end
-b(M .. " + code:49",     dropdown,                                             { desc = "Dropdown terminal" })
+-- Dropdown terminal on the key left of 1 (^ on German, ` on US keyboards); see ember/dropdown.lua
+local dropdown = require("ember.dropdown")
+b(M .. " + code:49",     function() dropdown.toggle(terminal) end, { desc = "Dropdown terminal" })
 
 -- ── Media / volume ───────────────────────────────────────────────────────
 local L = { locked = true, repeating = true }
