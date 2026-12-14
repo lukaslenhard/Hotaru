@@ -36,7 +36,7 @@ local exec = hl.dsp.exec_cmd
 
 -- ── Apps ─────────────────────────────────────────────────────────────────
 b(M .. " + Return",      exec(terminal),                         { desc = "Terminal" })
-b(M .. " + Space",       exec(launcher),                         { desc = "App launcher" })
+b(M .. " + Space",       exec(launcher .. " --at center"),                      { desc = "App launcher" })
 b(M .. " + R",           exec("rofi -show run"),                 { desc = "Run command" })
 b(M .. " + Tab",         exec("rofi -show window"),              { desc = "Window switcher" })
 b(M .. " + A",           exec(BIN .. "hotaru-overview"), { desc = "Workspace overview" })

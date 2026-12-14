@@ -785,7 +785,7 @@ class Dock(Gtk.Widget):
 
     def start(self, it, files=None):
         if it.key == APPS:
-            subprocess.Popen([str(BIN / "hotaru-launcher")], start_new_session=True)
+            subprocess.Popen([str(BIN / "hotaru-launcher"), "--at", "bottom"], start_new_session=True)
             return
         if it.key == TRASH:
             Gio.AppInfo.launch_default_for_uri("trash:///", self.launch_ctx())

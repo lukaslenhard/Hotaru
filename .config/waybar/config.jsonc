@@ -28,7 +28,7 @@
     "custom/launcher": {
         "format": "蛍",
         "tooltip-format": "Hotaru  ·  click: apps (SUPER+Space)  ·  right-click: settings (SUPER+I)",
-        "on-click": "~/.local/bin/hotaru-launcher",
+        "on-click": "~/.local/bin/hotaru-launcher --at top-left",
         "on-click-right": "~/.local/bin/hotaru-settings"
     },
 

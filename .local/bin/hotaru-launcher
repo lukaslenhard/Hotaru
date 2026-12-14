@@ -1,7 +1,7 @@
 #!/bin/bash
 # hotaru-launcher 蛍: the app launcher (SUPER+Space, the 蛍 button in the bar).
 #
-#   hotaru-launcher [apps|calc|emoji|web|settings|power]
+#   hotaru-launcher [--at top-left|center|bottom] [apps|calc|emoji|web|settings|power]
 #
 # One rofi window with these tabs (Ctrl+Tab / Shift+Ctrl+Tab or click to switch):
 #   apps   app grid, most-used first
@@ -11,13 +11,29 @@
 #   󰒓      settings: pages of Hotaru Settings (hotaru-launcher-settings)
 #   󰐥      power: lock, log out, suspend, reboot, shut down (hotaru-launcher-power)
 # Theme: ~/.config/rofi/launcher.rasi (colours follow hotaru-theme; where it
-# opens is set in Hotaru Settings > Appearance > Launcher position).
+# opens is set in Hotaru Settings > Appearance > Launcher position, unless the
+# caller says where with --at: the bar's 蛍 button top-left, SUPER+Space centre,
+# the dock's launcher button just above the dock).
 
 # toggle: a second press closes it
 if pgrep -x rofi >/dev/null; then
     pkill -x rofi
     exit 0
 fi
+
+# --at: where to open, overriding Hotaru Settings > Launcher position
+at=""
+if [[ $1 == --at ]]; then at=$2; shift 2; fi
+case "$at" in
+    top-left) place="window { location: northwest; anchor: northwest; x-offset: 8px; y-offset: 8px; }" ;;
+    center)   place="window { location: center; anchor: center; x-offset: 0px; y-offset: 0px; }" ;;
+    bottom)
+        # sit 8px above the dock: its height is 6px margin + 1.34 x icon size (hotaru-dock metrics)
+        size=$(jq -r '.dock.size // 48' "$HOME/.config/hotaru/desktop.json" 2>/dev/null)
+        [[ $size =~ ^[0-9]+$ ]] || size=48
+        place="window { location: south; anchor: south; x-offset: 0px; y-offset: -$(( 6 + size * 134 / 100 + 8 ))px; }" ;;
+    *)        place="" ;;
+esac
 
 case "${1:-apps}" in
     apps)  show=drun ;;
@@ -65,7 +81,8 @@ modi+=",power:$HOME/.local/bin/hotaru-launcher-power"
 exec rofi -show "$show" \
     -modi "$modi" \
     -theme launcher \
-    -theme-str "$header" \
+    -theme-str "$header
+$place" \
     -display-drun "󰀻  apps" \
     -display-calc "󰃬  calc" \
     -display-web "󰖟  web" \
