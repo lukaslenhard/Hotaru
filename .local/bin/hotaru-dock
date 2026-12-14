@@ -19,8 +19,9 @@ Settings: "dock" in ~/.config/hotaru/desktop.json (Hotaru Settings > Desktop):
         float     windows go under the dock, it stays on top of them
         dodge     the dock slides away while a window covers it
         autohide  the dock slides away until the pointer touches the bottom edge
-    In every mode the dock gets out of the way of a game (the classes in rules.lua)
-    that is fullscreen or fills its screen: hidden, no room kept, deaf to the edge.
+    In every mode the dock gets out of the way of a fullscreen window: one in
+    fullscreen state, one covering its whole screen edge to edge, or a game (the
+    classes in rules.lua) filling most of it: hidden, no room kept, deaf to the edge.
 """
 import os
 import sys
@@ -257,7 +258,7 @@ class Dock(Gtk.Widget):
         self.hide_target = 0.0
         self.hide_timer = 0
         self.covered = False         # dodge: a window lies over the dock
-        self.game = False            # a game fills the dock's screen: out of its way
+        self.game = False            # a fullscreen window (or game) on the dock's screen
         self.tick_id = 0
         self.last = time.monotonic()
         self.press = None            # (item, x, y) of a press that may become a drag
@@ -962,12 +963,21 @@ class App(Gtk.Application):
         if m.get("transform", 0) % 2:
             mw, mh = mh, mw
         wins = clients()
-        self.any_game = any(GAME.match(c["class"]) for c in wins)
+        self.any_game = any(GAME.match(c["class"]) or c.get("fullscreen") or c.get("floating") for c in wins)
         mine = [c for c in wins if (c.get("workspace") or {}).get("id") in shown]
-        dock.set_game(any(
-            GAME.match(c["class"]) and (c.get("fullscreen") or (
-                c.get("size", (0, 0))[0] >= mw * 0.9 and c.get("size", (0, 0))[1] >= mh * 0.85))
-            for c in mine))
+        mx, my = m.get("x", 0), m.get("y", 0)
+
+        def full(c):
+            (cx, cy), (cw, ch) = c.get("at", (0, 0)), c.get("size", (0, 0))
+            if (c.get("fullscreen") or 0) & 2:          # fullscreen (2), or fullscreen + maximized (3)
+                return True
+            # borderless "fullscreen": the whole screen, edge to edge (a tiled window
+            # never is, it keeps its gaps)
+            if abs(cx - mx) <= 1 and abs(cy - my) <= 1 and cw >= mw - 2 and ch >= mh - 2:
+                return True
+            # a game: maximized, or filling most of the screen
+            return bool(GAME.match(c["class"]) and (c.get("fullscreen") or (cw >= mw * 0.9 and ch >= mh * 0.85)))
+        dock.set_game(any(full(c) for c in mine))
         if dock.cfg["mode"] != "dodge":
             dock.set_covered(False)
             return False
