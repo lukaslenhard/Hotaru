@@ -15,8 +15,8 @@
 # caller says where with --at: the bar's 蛍 button top-left, SUPER+Space centre,
 # the dock's launcher button just above the dock).
 
-# toggle: a second press closes it
-if pgrep -x rofi >/dev/null; then
+# toggle: a second press closes it (live rofi only: an unreaped <defunct> one doesn't count)
+if pgrep -x -r R,S,D rofi >/dev/null; then
     pkill -x rofi
     exit 0
 fi

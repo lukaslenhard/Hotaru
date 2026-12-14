@@ -51,6 +51,14 @@ gi.require_version("Gtk4LayerShell", "1.0")
 from gi.repository import Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 from gi.repository import Gtk4LayerShell as LS  # noqa: E402
 
+
+def spawn(argv, **kw):
+    """Start a process and reap it when it exits (no <defunct> children: a zombie
+    rofi made hotaru-launcher think the launcher was still open)."""
+    p = subprocess.Popen(argv, **kw)
+    GLib.child_watch_add(GLib.PRIORITY_DEFAULT, p.pid, lambda *_: None)
+    return p
+
 # the layer-shell preload is for us only, not for the apps the dock starts (it is
 # loaded by now; GDK_WAYLAND_DISABLE is still needed when GTK opens the display, so
 # that one is only left out of the launch environment)
@@ -198,7 +206,7 @@ def active_address():
 
 
 def dispatch(lua):
-    subprocess.Popen(["hyprctl", "dispatch", lua], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    spawn(["hyprctl", "dispatch", lua], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 class AppIndex:
@@ -785,7 +793,7 @@ class Dock(Gtk.Widget):
 
     def start(self, it, files=None):
         if it.key == APPS:
-            subprocess.Popen([str(BIN / "hotaru-launcher"), "--at", "bottom"], start_new_session=True)
+            spawn([str(BIN / "hotaru-launcher"), "--at", "bottom"], start_new_session=True)
             return
         if it.key == TRASH:
             Gio.AppInfo.launch_default_for_uri("trash:///", self.launch_ctx())
@@ -828,11 +836,11 @@ class Dock(Gtk.Widget):
         act("pin", lambda key: self.set_pinned(key, True), "s")
         act("unpin", lambda key: self.set_pinned(key, False), "s")
         act("hide", self.hide_app, "s")
-        act("add", lambda _: subprocess.Popen([str(BIN / "hotaru-settings"), "--page", "dock"],
+        act("add", lambda _: spawn([str(BIN / "hotaru-settings"), "--page", "dock"],
                                               start_new_session=True))
         act("quit", lambda key: self.with_item(key, self.quit), "s")
-        act("emptytrash", lambda _: subprocess.Popen(["gio", "trash", "--empty"]))
-        act("settings", lambda _: subprocess.Popen([str(BIN / "hotaru-settings"), "--page", "dock"],
+        act("emptytrash", lambda _: spawn(["gio", "trash", "--empty"]))
+        act("settings", lambda _: spawn([str(BIN / "hotaru-settings"), "--page", "dock"],
                                                    start_new_session=True))
         self.insert_action_group("dock", grp)
 

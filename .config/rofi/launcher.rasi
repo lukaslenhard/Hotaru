@@ -19,12 +19,12 @@ mainbox {
     children: [ header, inputbar, message, listview ];
 }
 
-/* ── header: greeting on the left, big clock with the date under it on the right ── */
+/* ── header: greeting on the left; date, then the clock, on the right ── */
 header {
     orientation: horizontal;
     padding:     0 4px;
-    spacing:     12px;
-    children:    [ textbox-hello, clock ];
+    spacing:     16px;
+    children:    [ textbox-hello, textbox-date, textbox-clock ];
     expand:      false;
 }
 textbox-hello {
@@ -35,22 +35,20 @@ textbox-hello {
     expand:         true;
     vertical-align: 0.5;
 }
-clock {
-    orientation: vertical;
-    spacing:     4px;
-    children:    [ textbox-clock, textbox-date ];
-    expand:      false;
+textbox-date {
+    content:          "";
+    font:             "Noto Sans 12";
+    text-color:       @subtext;
+    expand:           false;
+    vertical-align:   0.5;
+    horizontal-align: 1.0;
 }
 textbox-clock {
     content:          "";
-    font:             "Noto Sans Light 34";
+    font:             "Noto Sans Light 30";
     text-color:       @text;
-    horizontal-align: 1.0;
-}
-textbox-date {
-    content:          "";
-    font:             "Noto Sans 11";
-    text-color:       @subtext;
+    expand:           false;
+    vertical-align:   0.5;
     horizontal-align: 1.0;
 }
 
