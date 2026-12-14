@@ -61,6 +61,7 @@ BIN = HOME / ".local" / "bin"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
 PALETTE = CACHE / "hotaru" / "palette.json"
 DESKTOP = HOME / ".config" / "hotaru" / "desktop.json"
+ICONS = HOME / ".local" / "share" / "icons" / "Hotaru" / "index.theme"   # rewritten by hotaru-icons
 HYPR = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "hypr" / \
     os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
 APPS, TRASH, SEP = "::apps", "::trash", "::sep"
@@ -287,6 +288,8 @@ class Dock(Gtk.Widget):
         drop.connect("drop", self.on_drop)
         self.add_controller(drop)
         self.actions()
+        Gtk.Settings.get_default().connect("notify::gtk-icon-theme-name", self.icons_changed)
+        Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).connect("changed", self.icons_changed)
         self.rebuild()
 
     # ── items ────────────────────────────────────────────────────────────
@@ -440,11 +443,30 @@ class Dock(Gtk.Widget):
             surf.set_input_region(cairo.Region(cairo.RectangleInt(*r)) if r[2] else cairo.Region())
 
     # ── drawing ──────────────────────────────────────────────────────────
+    def icon_theme(self):
+        """A private icon theme, made new whenever the icons change: GTK's shared one
+        keeps the old pictures of a theme that was redrawn under the same name
+        (hotaru-icons does that after every wallpaper change)."""
+        if getattr(self, "_theme", None) is None:
+            shared = Gtk.IconTheme.get_for_display(self.get_display())
+            t = Gtk.IconTheme.new()
+            t.set_search_path(shared.get_search_path())
+            t.set_resource_path(shared.get_resource_path() or [])
+            t.set_theme_name(Gtk.Settings.get_default().props.gtk_icon_theme_name or shared.get_theme_name())
+            self._theme = t
+        return self._theme
+
+    def icons_changed(self, *_):
+        self._theme = None
+        for it in self.items:
+            it.paintable = None
+        self.queue_draw()
+
     def paintable(self, it):
         scale = self.get_scale_factor()
         px = int(self.S * self.zoom_max() + 0.5)
         if it.paintable is None or it.paintable[0] != (px, scale):
-            theme = Gtk.IconTheme.get_for_display(self.get_display())
+            theme = self.icon_theme()
             p = None
             if it.gicon is not None:
                 p = theme.lookup_by_gicon(it.gicon, px, scale, Gtk.TextDirection.NONE, 0)
@@ -1056,7 +1078,7 @@ class App(Gtk.Application):
 
     @staticmethod
     def mtimes():
-        return tuple(p.stat().st_mtime if p.exists() else 0 for p in (DESKTOP, PALETTE))
+        return tuple(p.stat().st_mtime if p.exists() else 0 for p in (DESKTOP, PALETTE, ICONS))
 
     def watch(self):
         now = self.mtimes()
@@ -1064,6 +1086,8 @@ class App(Gtk.Application):
             dock = self.win.dock
             if now[1] != self.stamp[1]:
                 dock.pal = palette()
+            if now[2] != self.stamp[2]:        # the icon theme was redrawn
+                dock.icons_changed()
             self.stamp = now
             cfg = config()
             if not cfg["enabled"]:          # turned off: gone, Settings starts it again

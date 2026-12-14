@@ -691,10 +691,33 @@ def build(dest):
             shutil.rmtree(old, ignore_errors=True)
         subprocess.run(["gtk-update-icon-cache", "-q", "-f", "-t", str(dest)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        refresh_running_apps()
         return done
     except BaseException:
         shutil.rmtree(root, ignore_errors=True)
         raise
+
+
+def refresh_running_apps():
+    """Open apps keep the icons they already loaded: a theme redrawn under the same
+    name changes nothing for them. Switching the icon theme away and back makes
+    every GTK app (through the settings portal) and Qt/KDE app load it again."""
+    cur = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "icon-theme"],
+                         capture_output=True, text=True).stdout.strip().strip("'")
+    if cur != NAME:
+        return
+    other = "Papirus-Dark" if (Path("/usr/share/icons/Papirus-Dark")).is_dir() else "hicolor"
+    for theme in (other, NAME):
+        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", theme],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if theme == other:
+            import time
+            time.sleep(0.3)
+    if shutil.which("kwriteconfig6") and shutil.which("dbus-send"):
+        # KDE apps reload their icons on this signal (KIconLoader listens for it)
+        subprocess.run(["dbus-send", "--session", "--type=signal", "/KIconLoader",
+                        "org.kde.KIconLoader.iconChanged", "int32:0"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def use(name=NAME):
