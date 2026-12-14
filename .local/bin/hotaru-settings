@@ -353,6 +353,7 @@ def palette_css(p):
     .capture-keys .kbd {{ font-size: 1.35em; padding: 4px 12px; }}
     .term-frame {{ border-radius: 14px; border: 1px solid alpha(#{p['text']}, 0.10); }}
     .term-frame > * {{ border-radius: 14px; }}
+    popover.solid > contents {{ background: #{p['mantle']}; }}
     """
 
 
@@ -2222,33 +2223,77 @@ class HotaruWindow(Adw.ApplicationWindow):
         page.add(g)
         return page
 
-    # ── lighting (OpenRGB, through hotaru-rgb) ───────────────────────────
+    # ── lighting (OpenRGB, through hotaru-rgb's daemon) ──────────────────
+    # what the preview shows before the devices are detected
+    RGB_SAMPLE = [("dram", [8], True, "RAM", ["DRAM"]), ("dram", [8], True, "RAM", ["DRAM"]),
+                  ("motherboard", [6, 6], False, "Mainboard", ["Header 1", "Header 2"]),
+                  ("gpu", [1, 1], True, "Graphics card", ["ARGB", "Top"])]
+    SMBUS_WHY = (
+        "<b>What the SMBus is</b>\n"
+        "A slow two-wire bus on the mainboard. RAM lighting sits on it, and so do the RAM's "
+        "SPD chip (the memory timings the PC boots with), temperature and voltage sensors "
+        "and, on some boards, clock chips. Many graphics cards hang their lighting off a "
+        "similar bus.\n\n"
+        "<b>Why writing to it carries risk</b>\n"
+        "• No locking between programs: the BIOS, sensor tools and OpenRGB can talk at the "
+        "same time and garble each other's messages, so a write may land on the wrong "
+        "register or chip.\n"
+        "• A bad write to the SPD chip or a lighting controller can corrupt it: RAM that no "
+        "longer boots at its speed, or RGB that stops working. This has happened with "
+        "OpenRGB on some boards, and OpenRGB warns about it.\n"
+        "• Each write is very unlikely to go wrong, but animations write about 30 times a "
+        "second, all day: millions of writes instead of a few.\n\n"
+        "<b>The choices</b>\n"
+        "Still colour: one write when the colours change (as before animations).\n"
+        "Animate: effects run on these devices too.\n"
+        "Leave alone: Hotaru never writes to them. OpenRGB still probes the bus once to "
+        "find devices when its server starts (some detectors write a test byte); to stop "
+        "that too, turn those detectors off in OpenRGB's settings.")
+
     def rgb_cfg(self):
         return RGB.config(self.settings)
 
-    def rgb_set(self, key, value):
+    def rgb_save(self, cfg, replay=False):
+        """Store the config and tell the daemon (debounced: spin rows fire every step)."""
         if self._loading:
             return
-        self.settings.setdefault("rgb", {})[key] = value
+        self.settings["rgb"] = RGB.stored(cfg)
         SETTINGS.parent.mkdir(parents=True, exist_ok=True)
         SETTINGS.write_text(json.dumps(self.settings, indent=2) + "\n")
-        self.rgb_sync()
-        # debounced: the brightness row fires on every step
+        self.rgb_sync(replay=replay)
         if getattr(self, "_rgb_source", None):
             GLib.source_remove(self._rgb_source)
 
         def run():
             self._rgb_source = None
-            subprocess.Popen([str(BIN / "hotaru-rgb")], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+            subprocess.Popen([str(BIN / "hotaru-rgb")] + (["--replay"] if replay else []),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
             return False
-        self._rgb_source = GLib.timeout_add(400, run)
+        self._rgb_source = GLib.timeout_add(150, run)
+
+    def rgb_set(self, key, value):
+        """A setting for all presets (enabled, brightness, disabled, smbus, preset)."""
+        cfg = self.rgb_cfg()
+        cfg[key] = value
+        self.rgb_save(cfg)
+
+    def rgb_preset_set(self, key, value, sub=None):
+        """A setting of the active preset; sub: a key inside "effect"/"transition"."""
+        cfg = self.rgb_cfg()
+        p = cfg["presets"][cfg["preset"]]
+        if sub is None:
+            p[key] = value
+        else:
+            p[key] = {**p[key], sub: value}
+        self.rgb_save(cfg)
 
     def rgb_class_set(self, cls, key, value):
-        """A device class's own enabled/colour/custom/vivid; None = back to its default."""
+        """A device class's own colour/custom/vivid in the active preset; None = default."""
         if self._loading:
             return
-        classes = {k: dict(v) for k, v in self.rgb_cfg()["classes"].items()}
+        cfg = self.rgb_cfg()
+        classes = {k: dict(v) for k, v in cfg["classes"].items()}
         own = classes.setdefault(cls, {})
         if value is None:
             own.pop(key, None)
@@ -2256,7 +2301,26 @@ class HotaruWindow(Adw.ApplicationWindow):
             own[key] = value
         if not own:
             classes.pop(cls)
-        self.rgb_set("classes", classes)
+        cfg["presets"][cfg["preset"]]["classes"] = classes
+        self.rgb_save(cfg)
+
+    def rgb_class_enable(self, cls, on):
+        if self._loading:
+            return
+        cfg = self.rgb_cfg()
+        cfg["disabled"] = sorted((set(cfg["disabled"]) - {cls}) | (set() if on else {cls}))
+        self.rgb_save(cfg)
+
+    @staticmethod
+    def rgb_colour_button(title, hexc, on_set):
+        btn = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(title=title, with_alpha=False),
+                                    valign=Gtk.Align.CENTER)
+        c = Gdk.RGBA()
+        c.parse("#" + str(hexc).lstrip("#"))
+        btn.set_rgba(c)
+        btn.connect("notify::rgba", lambda b, _: on_set("#%02x%02x%02x" % tuple(
+            round(v * 255) for v in (b.get_rgba().red, b.get_rgba().green, b.get_rgba().blue))))
+        return btn
 
     @staticmethod
     def rgb_chip_widget(get_colour):
@@ -2278,10 +2342,43 @@ class HotaruWindow(Adw.ApplicationWindow):
         chip.set_draw_func(draw)
         return chip
 
-    def rgb_sync(self):
-        """Preview chips + which rows matter for the current choice."""
+    # preview: the same scenes and transitions the daemon renders
+    def rgb_devices(self):
+        return self._rgb_found if self._rgb_found else self.RGB_SAMPLE
+
+    def rgb_scene(self, cfg, pal, dark=False):
+        devs = self.rgb_devices()
+        lay = RGB.layout([d[:4] for d in devs], cfg["disabled"], cfg["smbus"], cfg["direction"])
+        return RGB.Scene(cfg, pal, lay, dark=dark)
+
+    def rgb_sync(self, replay=False):
+        """Preview, chips and which rows matter, after any change."""
+        if not hasattr(self, "rgb_area"):
+            return
         cfg = self.rgb_cfg()
+        self.rgb_cfg_cached = cfg
         pal = read_json(PALETTE, None)
+        now = GLib.get_monotonic_time() / 1e6
+        new = self.rgb_scene(cfg, pal)
+        old, prev = self._rgb_scene, self._rgb_prev
+        tr = cfg["transition"]
+        if replay or old is None or [d["index"] for d in old.lay] != [d["index"] for d in new.lay]:
+            # from dark: on "Play", when the page opens and when the devices change
+            kind = tr["type"] if replay and tr["type"] != "none" else "fade"
+            dur = tr["duration"] if replay else 0.6
+            old = self.rgb_scene(cfg, pal, dark=True)
+        else:
+            if self._rgb_trans and not self._rgb_trans.done(now):
+                old = RGB.Frozen(self._rgb_trans, now, now - self._rgb_t0)
+            big = prev is not None and (prev[0] != cfg["preset"] or prev[1] != pal)
+            kind, dur = (tr["type"], tr["duration"]) if big else ("fade", 0.35)
+        self._rgb_prev = (cfg["preset"], pal)
+        self._rgb_scene = new
+        self._rgb_trans = RGB.Transition(old, new, kind, dur, now)
+        self._rgb_bright = cfg["brightness"]
+        self._rgb_enabled = bool(cfg["enabled"])
+        self.rgb_area.queue_draw()
+
         self._rgb_colour = RGB.target_colour(cfg, pal) or "000000"
         self.rgb_chip.queue_draw()
         self.rgb_chip.set_tooltip_text(f"#{self._rgb_colour}")
@@ -2292,17 +2389,581 @@ class HotaruWindow(Adw.ApplicationWindow):
             d["chip"].set_tooltip_text(f"#{d['colour']}")
             d["custom"].set_sensitive(ccfg["colour"] == "custom")
             d["vivid"].set_sensitive(ccfg["colour"] != "off")
-            if "vivid" not in (cfg["classes"].get(cls) or {}):   # shows the common value
+            if "vivid" not in (cfg["classes"].get(cls) or {}):   # shows the preset's value
                 was, self._loading = self._loading, True
                 d["vivid"].set_value(round(RGB.vivid_amount(cfg["vivid"]) * 100))
                 self._loading = was
         on = bool(cfg["enabled"])
         for w in self.rgb_rows:
             w.set_sensitive(on)
-        self.rgb_custom.set_sensitive(on and cfg["colour"] == "custom")
-        lit = cfg["colour"] != "off"
-        self.rgb_vivid.set_sensitive(on and lit)
-        self.rgb_bright.set_sensitive(on and lit)
+        e = cfg["effect"]
+        self.rgb_custom.set_sensitive(cfg["colour"] == "custom")
+        self.rgb_vivid.set_sensitive(cfg["colour"] != "off" or e["type"] in RGB.GRADIENT_EFFECTS)
+        self.rgb_effect.set_subtitle(RGB.EFFECT_NOTES[e["type"]])
+        self.rgb_speed.set_sensitive(e["type"] != "static")
+        label = RGB.INTENSITY.get(e["type"])
+        self.rgb_amount.set_sensitive(label is not None)
+        self.rgb_amount.set_title(label or "Intensity")
+        grad = e["type"] in RGB.GRADIENT_EFFECTS
+        self.rgb_palette.set_visible(grad)
+        self.rgb_colours.set_visible(grad and e["palette"] == "custom")
+        self.rgb_duration.set_sensitive(cfg["transition"]["type"] != "none")
+        user = cfg["preset"] not in (RGB.BUILTIN, *RGB.STARTERS)
+        self.rgb_btn["rename"].set_sensitive(cfg["preset"] != RGB.BUILTIN)
+        self.rgb_btn["delete"].set_sensitive(cfg["preset"] != RGB.BUILTIN)
+        self.rgb_btn["reset"].set_sensitive(not user)
+        self.rgb_btn["reset"].set_tooltip_text("Back to this preset's defaults" if not user
+                                               else "Only the presets Hotaru brings can be reset")
+
+    def rgb_preview(self):
+        """The devices as they look: RAM sticks, the graphics card with its light bars,
+        fans and pumps on the mainboard headers. Click one to change it."""
+        import math
+        import cairo
+        area = Gtk.DrawingArea(content_height=190, hexpand=True)
+        self._rgb_hits = []
+        W = {"stick": 0.55, "card": 2.6, "fan": 1.25, "pump": 1.35, "strip": 1.6, "other": 1.6,
+             "keyboard": 3.4}
+
+        def components():
+            """[(kind, count, device entry, zone or None, LED slice)] in transition order."""
+            scene = self._rgb_scene
+            zones_cfg = self.rgb_cfg_cached["zones"]
+            devs = self.rgb_devices()
+            out = []
+            lay = sorted(scene.lay, key=lambda d: (RGB.CLASS_ORDER.index(d["cls"])
+                                                   if d["cls"] in RGB.CLASS_ORDER else 99, d["index"]))
+            for d in lay:
+                dev = devs[d["index"]]
+                zones = dev[1]
+                if d["cls"] == "dram":
+                    out.append(("stick", 1, d, None, (0, sum(zones))))
+                elif d["cls"] == "gpu":
+                    out.append(("card", 1, d, None, (0, sum(zones))))
+                elif self.rgb_keymap(dev):
+                    out.append(("keyboard", 1, d, None, (0, sum(zones))))
+                else:
+                    for k, n in enumerate(zones):
+                        z = zones_cfg.get(RGB.zone_key(dev[3], k), {})
+                        kind = z.get("kind", "fan" if d["cls"] == "motherboard" else "strip")
+                        out.append((kind, z.get("count", 1), d, k, (sum(zones[:k]), sum(zones[:k]) + n)))
+            return out
+
+        def glow(cr, x, y, r, c):
+            g = cairo.RadialGradient(x, y, 0, x, y, r * 3)
+            g.add_color_stop_rgba(0, *c, 0.5)
+            g.add_color_stop_rgba(1, *c, 0)
+            cr.set_source(g)
+            cr.arc(x, y, r * 3, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgb(*(min(1.0, v * 0.85 + 0.12) for v in c))
+            cr.arc(x, y, r, 0, 2 * math.pi)
+            cr.fill()
+
+        def rrect(cr, x, y, w, h, r):
+            cr.new_sub_path()
+            cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+            cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+            cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+            cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+            cr.close_path()
+
+        def draw(_a, cr, w, h):
+            if self._rgb_scene is None:
+                return
+            now = GLib.get_monotonic_time() / 1e6
+            frame = self._rgb_trans.render(now, now - self._rgb_t0)
+            k = self._rgb_bright / 100 if self._rgb_enabled else 0.35
+            rows = {d["index"]: row for d, row in zip(self._rgb_scene.lay, frame)}
+            comps = components()
+            self._rgb_hits = []
+            if not comps:
+                return
+            fg = self.rgb_fg
+            units = sum(W[c[0]] * (c[1] if c[0] in ("fan",) else 1) for c in comps)
+            gap = 18
+            u = min(110.0, (w - 40 - gap * (len(comps) - 1)) / units)
+            x = (w - (units * u + gap * (len(comps) - 1))) / 2
+            cy = (h - 26) / 2 + 4
+            for kind, count, d, zone, (a, b) in comps:
+                cols = [(c[0] * k, c[1] * k, c[2] * k) for c in rows[d["index"]][a:b]]
+                cw = W[kind] * u * (count if kind == "fan" else 1)
+                top, ch = cy - u * 0.62, u * 1.24
+                cr.set_source_rgba(*fg, 0.06)
+                rrect(cr, x, top, cw, ch, 12)
+                cr.fill()
+                if kind == "stick":
+                    n = len(cols)
+                    for j, c in enumerate(cols):
+                        glow(cr, x + cw / 2, top + 10 + (ch - 20) * (j + 0.5) / n, max(2.5, u * 0.05), c)
+                elif kind == "card":
+                    cr.set_source_rgba(*fg, 0.10)
+                    rrect(cr, x + 6, top + ch * 0.25, cw - 12, ch * 0.5, 8)
+                    cr.fill()
+                    for j, c in enumerate(cols):   # each GPU zone: one bar, one colour
+                        by = top + ch * (0.16 if j == 0 else 0.80)
+                        g = cairo.LinearGradient(x, by, x + cw, by)
+                        g.add_color_stop_rgba(0, *c, 0.15)
+                        g.add_color_stop_rgba(0.5, *c, 0.95)
+                        g.add_color_stop_rgba(1, *c, 0.15)
+                        cr.set_source(g)
+                        rrect(cr, x + 10, by - 3, cw - 20, 6, 3)
+                        cr.fill()
+                elif kind == "keyboard":
+                    km = self.rgb_keymap(self.rgb_devices()[d["index"]])
+                    self.rgb_draw_keys(cr, x + 8, top + 12, cw - 16, ch - 24, km,
+                                       lambda led: cols[led] if 0 <= led < len(cols) else None, fg)
+                elif kind in ("fan", "pump"):
+                    per = max(1, len(cols) // count) if kind == "fan" else len(cols)
+                    for f in range(count if kind == "fan" else 1):
+                        fx = x + cw * (f + 0.5) / (count if kind == "fan" else 1)
+                        r = min(cw / (count if kind == "fan" else 1), ch) * 0.36
+                        part = cols[f * per:(f + 1) * per] or cols[-1:]
+                        cr.set_source_rgba(*fg, 0.12)
+                        cr.set_line_width(2)
+                        cr.arc(fx, cy, r * 1.18, 0, 2 * math.pi)
+                        cr.stroke()
+                        for j, c in enumerate(part):
+                            ang = -math.pi / 2 + 2 * math.pi * j / len(part)
+                            glow(cr, fx + r * math.cos(ang), cy + r * math.sin(ang), max(2.2, r * 0.09), c)
+                        if kind == "pump" and part:
+                            avg = tuple(sum(c[i] for c in part) / len(part) for i in range(3))
+                            cr.set_source_rgba(*avg, 0.55)
+                            cr.arc(fx, cy, r * 0.45, 0, 2 * math.pi)
+                            cr.fill()
+                else:
+                    n = len(cols)
+                    for j, c in enumerate(cols):
+                        glow(cr, x + 10 + (cw - 20) * (j + 0.5) / n, cy, max(2.2, u * 0.045), c)
+                dev = self.rgb_devices()[d["index"]]
+                z = self.rgb_cfg_cached["zones"].get(RGB.zone_key(dev[3], zone), {}) if zone is not None else {}
+                label = z.get("name") or (RGB.class_label(d["cls"]) if zone is None else
+                                          dict(RGB.KINDS).get(kind, "Header") +
+                                          (f" ×{count}" if kind == "fan" and count > 1 else ""))
+                lay = self.create_pango_layout(label)
+                lay.set_font_description(Pango.FontDescription.from_string("Sans 8.5"))
+                tw, _ = lay.get_pixel_size()
+                cr.set_source_rgba(*fg, 0.6)
+                cr.move_to(x + (cw - tw) / 2, h - 20)
+                PangoCairo.show_layout(cr, lay)
+                self._rgb_hits.append((x, top, cw, ch + 26, d["index"], zone, d["cls"], kind))
+                x += cw + gap
+
+        def tick(*_):
+            if self.stack.get_visible_child_name() == "lighting":
+                area.queue_draw()
+                now = GLib.get_monotonic_time()
+                if now - self._rgb_status_t > 1_500_000:
+                    self._rgb_status_t = now
+                    self.rgb_status_update()
+            return GLib.SOURCE_CONTINUE
+
+        def click(_g, _n, px, py):
+            for x, y, cw, ch, idx, zone, cls, kind in self._rgb_hits:
+                if x <= px <= x + cw and y <= py <= y + ch:
+                    if kind == "keyboard":
+                        self.rgb_keyboard_editor(area, (x, y, cw, ch), idx)
+                    else:
+                        self.rgb_component_popover(area, (x, y, cw, ch), idx, zone, cls, kind)
+                    return
+        g = Gtk.GestureClick()
+        g.connect("released", click)
+        area.add_controller(g)
+        area.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+        area.set_draw_func(draw)
+        area.add_tick_callback(tick)
+        return area
+
+    def rgb_components(self, idx, cls):
+        """[(zone or None, kind, count, label)] of one device, as the preview draws it."""
+        dev = self.rgb_devices()[idx]
+        if cls in ("dram", "gpu"):
+            return [(None, "stick" if cls == "dram" else "card", 1, RGB.class_label(cls))]
+        if self.rgb_keymap(dev):
+            return [(None, "keyboard", 1, "Keys")]
+        out = []
+        for k, _n in enumerate(dev[1]):
+            z = self.rgb_cfg()["zones"].get(RGB.zone_key(dev[3], k), {})
+            kind = z.get("kind", "fan" if cls == "motherboard" else "strip")
+            count = z.get("count", 1)
+            label = z.get("name") or (dict(RGB.KINDS).get(kind, "Header") +
+                                      (f" ×{count}" if kind == "fan" and count > 1 else ""))
+            out.append((k, kind, count, label))
+        return out
+
+    def rgb_component_popover(self, area, rect, idx, zone, cls, kind, on_change=None):
+        dev = self.rgb_devices()[idx]
+        cfg = self.rgb_cfg()
+        pop = Gtk.Popover(css_classes=["solid"])   # big form: no glass, the page would show through
+        pop.set_parent(area)
+        if rect is not None:
+            r = Gdk.Rectangle()
+            r.x, r.y, r.width, r.height = (int(v) for v in rect)
+            pop.set_pointing_to(r)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_start=12,
+                      margin_end=12, margin_top=10, margin_bottom=10, width_request=340)
+        zname = dev[4][zone] if zone is not None and len(dev) > 4 and zone < len(dev[4]) else ""
+        box.append(Gtk.Label(label=f"<b>{GLib.markup_escape_text(RGB.class_label(cls))}</b>  "
+                                   f"{GLib.markup_escape_text(zname or dev[3])}",
+                             use_markup=True, xalign=0, wrap=True))
+        grp = Adw.PreferencesGroup()
+        box.append(grp)
+        # colour of the whole class, in the active preset
+        own = cfg["classes"].get(cls) or {}
+        opts = [(RGB.SAME, "Same as the preset")] + RGB.CHOICES
+        okeys = [k for k, _ in opts]
+        cur = own.get("colour") or RGB.CLASS_DEFAULTS.get(cls, {}).get("colour") or RGB.SAME
+        combo = Adw.ComboRow(title="Colour", subtitle=f"All of {RGB.class_label(cls)}, in this preset",
+                             model=Gtk.StringList.new([lbl for _, lbl in opts]))
+        combo.set_selected(okeys.index(cur) if cur in okeys else 0)
+        combo.connect("notify::selected", lambda w, _: self.rgb_class_set(cls, "colour", okeys[w.get_selected()]))
+        grp.add(combo)
+        if zone is not None and not dev[2]:
+            key = RGB.zone_key(dev[3], zone)
+            z = dict(cfg["zones"].get(key, {}))
+
+            def put(field, value):
+                zs = dict(self.rgb_cfg()["zones"])
+                zz = dict(zs.get(key, {"kind": kind}))
+                zz[field] = value
+                zs[key] = zz
+                self.rgb_set("zones", zs)
+                if on_change:
+                    on_change()
+            name = Adw.EntryRow(title="Name", text=z.get("name", ""), show_apply_button=True)
+            name.connect("apply", lambda e: put("name", e.get_text().strip()))
+            grp.add(name)
+            kkeys = [k for k, _ in RGB.KINDS]
+            kc = Adw.ComboRow(title="What is plugged in", model=Gtk.StringList.new([l for _, l in RGB.KINDS]))
+            kc.set_selected(kkeys.index(kind) if kind in kkeys else 0)
+            kc.connect("notify::selected", lambda w, _: put("kind", kkeys[w.get_selected()]))
+            grp.add(kc)
+            cnt = Adw.SpinRow.new_with_range(1, 8, 1)
+            cnt.set_title("How many (chained)")
+            cnt.set_value(z.get("count", 1))
+            cnt.connect("notify::value", lambda w, _: put("count", int(w.get_value())))
+            grp.add(cnt)
+            leds = Adw.SpinRow.new_with_range(1, 240, 1)
+            leds.set_title("LEDs in total")
+            leds.set_subtitle("OpenRGB can't count them: fans often have 8–12 each")
+            leds.set_value(z.get("leds", dev[1][zone]))
+            leds.connect("notify::value", lambda w, _: put("leds", int(w.get_value())))
+            grp.add(leds)
+            ident = Adw.ActionRow(title="Identify", subtitle="Blinks this header white for 4 seconds",
+                                  activatable=True)
+            ident.add_suffix(Gtk.Image(icon_name="find-location-symbolic"))
+
+            def identify(*_):
+                import time
+                RGB.IDENTIFY.write_text(json.dumps({"device": dev[3], "zone": zone,
+                                                    "until": time.time() + 4}))
+                subprocess.Popen([str(BIN / "hotaru-rgb")], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+            ident.connect("activated", identify)
+            grp.add(ident)
+        elif cls == "gpu":
+            box.append(Gtk.Label(label="This card reports two zones (its ARGB header and the top "
+                                       "side), each one colour as a whole: OpenRGB can't set single "
+                                       "LEDs there.", wrap=True, xalign=0, max_width_chars=44,
+                                 css_classes=["dim-label", "caption"]))
+        pop.set_child(box)
+        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        pop.popup()
+        return pop
+
+    @staticmethod
+    def rgb_keymap(dev):
+        """The key grid of a keyboard from detection ({"h", "w", "cells", "names"}) or None."""
+        km = dev[5] if len(dev) > 5 else None
+        return km if isinstance(km, dict) and km.get("cells") else None
+
+    KEY_SHORT = (("Escape", "Esc"), ("Backspace", "⌫"), ("Caps Lock", "Caps"), ("Enter", "⏎"),
+                 ("Left ", ""), ("Right ", ""), ("Control", "Ctrl"), ("Windows", "Win"),
+                 ("Function", "Fn"), ("Space", ""), ("Shift", "⇧"), ("Tab", "⇥"), ("Menu", "☰"))
+
+    # what the printed keycaps say, for keys OpenRGB names after the board's own layout
+    KEYCAP_LABELS = {
+        "de": {"+ ?": "ß ?", "Å": "Ü", "¨ ^": "+ *", "Ö Æ": "Ö", "Ä Ø": "Ä", "' *": "# '",
+               "- _": "- _", "Y": "Z", "Z": "Y", ";": "Ö", "'": "Ä", "[": "Ü", "]": "+ *",
+               "-": "ß ?", "=": "´ `", "/": "- _", "\\": "# '"},
+        "us": {"+ ?": "-", "´ `": "=", "Å": "[", "¨ ^": "]", "Ö Æ": ";", "Ä Ø": "'",
+               "' *": "\\", "< >": "\\", "- _": "/"},
+        "nordic": {},
+    }
+
+    def rgb_key_label(self, name, caps="nordic"):
+        name = name.replace("(ISO)", "").replace("(ANSI)", "").strip()
+        name = self.KEYCAP_LABELS.get(caps, {}).get(name, name)
+        for a, b in self.KEY_SHORT:
+            name = name.replace(a, b)
+        return name.strip()
+
+    def rgb_draw_keys(self, cr, x, y, w, h, km, colour_of, fg, labels=False, ring=None, caps="nordic"):
+        """Keycaps on the key grid: colour_of(LED) gives (r, g, b) 0..1 or None (unlit).
+        Returns [(x, y, width, height, LED)] for hit tests."""
+        import math
+        gw, gh = km["w"], km["h"]
+        u = min(w / gw, h / gh)
+        ox, oy = x + (w - u * gw) / 2, y + (h - u * gh) / 2
+        hits = []
+        pad = max(1.0, u * 0.08)
+        cells = km["cells"]
+        names = km.get("names", [])
+        # Space takes the empty cells on both sides first; then a key takes the
+        # empty cells to its right that are still free (Shift, Backspace)
+        taken = set()
+        span = {}
+        for k, led in enumerate(cells):
+            if led >= 0 and led < len(names) and "Space" in names[led]:
+                col, left, right = k % gw, 0, 0
+                while col - left - 1 >= 0 and cells[k - left - 1] < 0:
+                    left += 1
+                    taken.add(k - left)
+                while col + right + 1 < gw and cells[k + right + 1] < 0:
+                    right += 1
+                    taken.add(k + right)
+                span[k] = (left, right)
+        for k, led in enumerate(cells):
+            if led < 0:
+                continue
+            col, row = k % gw, k // gw
+            if k in span:
+                left, right = span[k]
+            else:
+                left, right = 0, 0
+                while col + right + 1 < gw and cells[k + right + 1] < 0 and k + right + 1 not in taken:
+                    right += 1
+            kx, ky = ox + (col - left) * u + pad, oy + row * u + pad
+            s = u - 2 * pad
+            sw = s + (left + right) * u
+            r = min(s * 0.22, 6)
+            cr.new_sub_path()
+            cr.arc(kx + sw - r, ky + r, r, -math.pi / 2, 0)
+            cr.arc(kx + sw - r, ky + s - r, r, 0, math.pi / 2)
+            cr.arc(kx + r, ky + s - r, r, math.pi / 2, math.pi)
+            cr.arc(kx + r, ky + r, r, math.pi, 3 * math.pi / 2)
+            cr.close_path()
+            c = colour_of(led)
+            if c:
+                cr.set_source_rgba(*c, 0.9)
+            else:
+                cr.set_source_rgba(*fg, 0.07)
+            cr.fill_preserve()
+            mine = ring and ring(led)
+            cr.set_source_rgba(*fg, 0.55 if mine else 0.14)
+            cr.set_line_width(2 if mine else 1)
+            cr.stroke()
+            if labels and led < len(km["names"]):
+                lay = self.create_pango_layout(self.rgb_key_label(km["names"][led], caps))
+                lay.set_font_description(Pango.FontDescription.from_string("Sans 7.5"))
+                tw, th = lay.get_pixel_size()
+                lum = (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) if c else 0
+                cr.set_source_rgba(*((0.08, 0.08, 0.08) if lum > 0.55 else fg), 0.85)
+                cr.move_to(kx + (sw - tw) / 2, ky + (s - th) / 2)
+                PangoCairo.show_layout(cr, lay)
+            hits.append((kx, ky, sw, s, led))
+        return hits
+
+    def rgb_keyboard_editor(self, parent, rect, idx):
+        """Every key of a keyboard: pick a colour, click (or drag over) keys to give them
+        that colour in this preset; right-click resets a key to the animation."""
+        dev = self.rgb_devices()[idx]
+        km = self.rgb_keymap(dev)
+        if not km:
+            return
+        name = dev[3]
+        pop = Gtk.Popover(css_classes=["solid"])
+        pop.set_parent(parent)
+        if rect is not None:
+            r = Gdk.Rectangle()
+            r.x, r.y, r.width, r.height = (int(v) for v in rect)
+            pop.set_pointing_to(r)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=14,
+                      margin_end=14, margin_top=12, margin_bottom=12)
+        head = Gtk.Box(spacing=10)
+        head.append(Gtk.Label(label=f"<b>{GLib.markup_escape_text(name)}</b>", use_markup=True,
+                              xalign=0, hexpand=True))
+        brush = {"hex": "#ff6a3d"}
+        bbox = Gtk.Box(spacing=6)
+        bbox.append(Gtk.Label(label="Colour", css_classes=["dim-label"]))
+        bbox.append(self.rgb_colour_button("Key colour", brush["hex"],
+                                           lambda v: brush.__setitem__("hex", v)))
+        head.append(bbox)
+        ckeys = [k for k, _ in RGB.KEYCAPS]
+        caps = Gtk.DropDown(model=Gtk.StringList.new([l for _, l in RGB.KEYCAPS]),
+                            valign=Gtk.Align.CENTER, tooltip_text="Printed keycaps (labels only)")
+        caps.set_selected(ckeys.index(self.rgb_cfg()["keycaps"].get(name, "nordic")))
+
+        def set_caps(dd, _):
+            c = self.rgb_cfg()
+            c["keycaps"] = {**c["keycaps"], name: ckeys[dd.get_selected()]}
+            self.rgb_save(c)
+            area.queue_draw()
+        head.append(caps)
+        clear = Gtk.Button(label="Reset all", css_classes=["flat"])
+        head.append(clear)
+        box.append(head)
+        box.append(Gtk.Label(label="Click or drag over keys to paint them in this colour. "
+                                   "Right-click a key to give it back to the animation. "
+                                   "Painted keys keep their colour in this preset.",
+                             wrap=True, xalign=0, max_width_chars=70,
+                             css_classes=["dim-label", "caption"]))
+        unit = 40
+        area = Gtk.DrawingArea(content_width=km["w"] * unit, content_height=km["h"] * unit)
+        state = {"hits": []}
+
+        def keys():
+            return dict(self.rgb_cfg().get("keys", {}))
+
+        def own_colour(led):
+            v = keys().get(f"{name}#{led}")
+            return tuple(int(v[i:i + 2], 16) / 255 for i in (1, 3, 5)) if v else None
+
+        def live_colour(led):
+            own = own_colour(led)
+            if own:
+                return own
+            scene = self._rgb_scene
+            if scene is None:
+                return None
+            now = GLib.get_monotonic_time() / 1e6
+            frame = self._rgb_trans.render(now, now - self._rgb_t0)
+            for d, row in zip(scene.lay, frame):
+                if d["index"] == idx and led < len(row):
+                    return tuple(v * 0.55 for v in row[led])   # the animation, dimmed
+            return None
+
+        def draw(_a, cr, w, h):
+            state["hits"] = self.rgb_draw_keys(cr, 0, 0, w, h, km, live_colour, self.rgb_fg,
+                                               labels=True, ring=lambda led: own_colour(led),
+                                               caps=self.rgb_cfg()["keycaps"].get(name, "nordic"))
+
+        def key_at(px, py):
+            for kx, ky, sw, s, led in state["hits"]:
+                if kx <= px <= kx + sw and ky <= py <= ky + s:
+                    return led
+            return None
+
+        def paint(led, erase=False):
+            if led is None:
+                return
+            ks = keys()
+            k = f"{name}#{led}"
+            if erase:
+                if k not in ks:
+                    return
+                ks.pop(k)
+            else:
+                if ks.get(k) == brush["hex"]:
+                    return
+                ks[k] = brush["hex"]
+            self.rgb_preset_set("keys", ks)
+            area.queue_draw()
+
+        click = Gtk.GestureClick(button=0)
+        click.connect("pressed", lambda g, _n, px, py: paint(key_at(px, py),
+                                                            erase=g.get_current_button() == 3))
+        area.add_controller(click)
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-update", lambda g, dx, dy: paint(key_at(g.get_start_point()[1] + dx,
+                                                                   g.get_start_point()[2] + dy)))
+        area.add_controller(drag)
+        area.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+        area.set_draw_func(draw)
+        area.add_tick_callback(lambda *_: area.queue_draw() or GLib.SOURCE_CONTINUE)
+        caps.connect("notify::selected", set_caps)
+
+        def reset_all(*_):
+            ks = {k: v for k, v in keys().items() if not k.startswith(name + "#")}
+            self.rgb_preset_set("keys", ks)
+            area.queue_draw()
+        clear.connect("clicked", reset_all)
+        box.append(area)
+        pop.set_child(box)
+        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        pop.popup()
+        return pop
+
+    def rgb_zones(self, d):
+        """LED counts per zone of a layout entry (from detection, or the sample)."""
+        return self.rgb_devices()[d["index"]][1]
+
+    def rgb_status_update(self):
+        st = read_json(RGB.STATUS, None)
+        cfg = self.rgb_cfg()
+        if not cfg["enabled"]:
+            text = "Off: the lights are left to OpenRGB"
+        elif not st:
+            text = "Not running: starts with the next change, or at login"
+        else:
+            text = st.get("text", "")
+        self.rgb_state.set_subtitle(GLib.markup_escape_text(text))
+
+    def rgb_name_dialog(self, heading, body, initial, on_ok):
+        dlg = Adw.AlertDialog(heading=heading, body=body)
+        entry = Gtk.Entry(text=initial, activates_default=True)
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ok", "Save")
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("ok")
+        taken = set(self.rgb_cfg()["presets"]) - {initial}
+
+        def check(*_):
+            name = entry.get_text().strip()
+            dlg.set_response_enabled("ok", bool(name) and name not in taken)
+        entry.connect("changed", check)
+        check()
+        dlg.connect("response", lambda _d, r: r == "ok" and on_ok(entry.get_text().strip()))
+        dlg.present(self)
+
+    def rgb_preset_action(self, action):
+        cfg = self.rgb_cfg()
+        name = cfg["preset"]
+
+        def switch(cfg, to):
+            cfg["preset"] = to
+            self.rgb_save(cfg)
+            GLib.idle_add(lambda: self.rebuild("lighting") and False)
+        if action == "new":
+            base = f"{name} copy"
+            n = 2
+            while base in cfg["presets"]:
+                base, n = f"{name} copy {n}", n + 1
+
+            def made(new):
+                c = self.rgb_cfg()
+                c["presets"][new] = json.loads(json.dumps(c["presets"][c["preset"]]))
+                switch(c, new)
+                self.toast(f"Preset “{new}” saved")
+            self.rgb_name_dialog("New preset", f"A copy of “{name}” to change as you like.",
+                                 base, made)
+        elif action == "rename":
+            def renamed(new):
+                c = self.rgb_cfg()
+                c["presets"] = {(new if k == name else k): v for k, v in c["presets"].items()}
+                switch(c, new)
+            self.rgb_name_dialog("Rename preset", "", name, renamed)
+        elif action == "delete":
+            dlg = Adw.AlertDialog(heading=f"Delete “{name}”?",
+                                  body="The lights switch to the Hotaru preset.")
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("delete", "Delete")
+            dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+
+            def gone(_d, r):
+                if r == "delete":
+                    c = self.rgb_cfg()
+                    c["presets"].pop(name, None)
+                    switch(c, RGB.BUILTIN)
+                    self.toast(f"Preset “{name}” deleted")
+            dlg.connect("response", gone)
+            dlg.present(self)
+        elif action == "reset":
+            cfg["presets"][name] = (RGB.clean_preset(RGB.DEFAULT_PRESET) if name == RGB.BUILTIN
+                                    else RGB.starter(name))
+            switch(cfg, name)
+            self.toast(f"“{name}” is back to its defaults")
 
     def page_lighting(self):
         page = Adw.PreferencesPage()
@@ -2316,92 +2977,236 @@ class HotaruWindow(Adw.ApplicationWindow):
             page.add(g)
             return page
         cfg = self.rgb_cfg()
+        self.rgb_cfg_cached = cfg
+        if not hasattr(self, "_rgb_found"):
+            self._rgb_found = None   # [(class, zones, on SMBus, name)] once detected
+        self._rgb_scene = self._rgb_trans = self._rgb_prev = None
+        self._rgb_t0 = GLib.get_monotonic_time() / 1e6
+        self._rgb_status_t = 0
+        self._rgb_bright = cfg["brightness"]
+        self._rgb_enabled = bool(cfg["enabled"])
+        fg = self.get_color()
+        self.rgb_fg = (fg.red, fg.green, fg.blue)
 
+        # ── on/off, brightness, state ──
         g = Adw.PreferencesGroup(title="RGB lighting")
-        follow = Adw.SwitchRow(title="Follow Hotaru colours")
+        follow = Adw.SwitchRow(title="Hotaru controls the lights",
+                               subtitle="Off: set them in OpenRGB instead")
         follow.set_active(bool(cfg["enabled"]))
         follow.connect("notify::active", lambda w, _: self.rgb_set("enabled", w.get_active()))
         g.add(follow)
-
-        keys = [k for k, _ in RGB.CHOICES]
-        colour = Adw.ComboRow(title="Colour", model=Gtk.StringList.new([lbl for _, lbl in RGB.CHOICES]))
-        colour.set_selected(keys.index(cfg["colour"]) if cfg["colour"] in keys else 0)
-        colour.connect("notify::selected", lambda w, _: self.rgb_set("colour", keys[w.get_selected()]))
-        self.rgb_chip = self.rgb_chip_widget(lambda: self._rgb_colour)
-        colour.add_suffix(self.rgb_chip)
-        g.add(colour)
-
-        self.rgb_custom = Adw.ActionRow(title="Custom colour")
-        btn = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(title="Lighting colour", with_alpha=False),
-                                    valign=Gtk.Align.CENTER)
-        c = Gdk.RGBA()
-        c.parse("#" + str(cfg["custom"]).lstrip("#"))
-        btn.set_rgba(c)
-        btn.connect("notify::rgba", lambda b, _: self.rgb_set("custom", "#%02x%02x%02x" % tuple(
-            round(v * 255) for v in (b.get_rgba().red, b.get_rgba().green, b.get_rgba().blue))))
-        self.rgb_custom.add_suffix(btn)
-        g.add(self.rgb_custom)
-
-        self.rgb_vivid = Adw.SpinRow.new_with_range(0, 100, 10)
-        self.rgb_vivid.set_title("Vividness")
-        self.rgb_vivid.set_value(round(RGB.vivid_amount(cfg["vivid"]) * 100))
-        self.rgb_vivid.connect("notify::value",
-                               lambda w, _: self.rgb_set("vivid", int(round(w.get_value()))))
-        g.add(self.rgb_vivid)
-
-        self.rgb_bright = Adw.SpinRow.new_with_range(0, 100, 5)
-        self.rgb_bright.set_title("Brightness")
-        self.rgb_bright.set_value(float(cfg["brightness"]))
-        self.rgb_bright.connect("notify::value",
-                                lambda w, _: self.rgb_set("brightness", int(round(w.get_value()))))
-        g.add(self.rgb_bright)
+        bright = Adw.SpinRow.new_with_range(0, 100, 5)
+        bright.set_title("Brightness")
+        bright.set_value(float(cfg["brightness"]))
+        bright.connect("notify::value", lambda w, _: self.rgb_set("brightness", int(round(w.get_value()))))
+        g.add(bright)
+        self.rgb_state = Adw.ActionRow(title="Lighting service")
+        g.add(self.rgb_state)
         page.add(g)
 
-        # devices: detected in the background (OpenRGB needs a couple of seconds)
-        gd = Adw.PreferencesGroup(title="Devices")
+        # ── preview ──
+        gp = Adw.PreferencesGroup(title="Preview")
+        play = Gtk.Button(icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER,
+                          tooltip_text="Play the colour change (here and on the devices)",
+                          css_classes=["flat"])
+        play.connect("clicked", lambda *_: (self.rgb_sync(replay=True), subprocess.Popen(
+            [str(BIN / "hotaru-rgb"), "--replay"], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)))
+        gp.set_header_suffix(play)
+        self.rgb_area = self.rgb_preview()
+        gp.add(Gtk.Frame(child=self.rgb_area, css_classes=["term-frame"]))
+        page.add(gp)
+
+        # ── preset ──
+        gs = Adw.PreferencesGroup(title="Preset",
+                                  description="Every change is saved in the chosen preset")
+        names = list(cfg["presets"])
+        preset = Adw.ComboRow(title="Preset", subtitle="Hotaru is the default: it follows "
+                              "the wallpaper's colours", model=Gtk.StringList.new(names))
+        preset.set_selected(names.index(cfg["preset"]))
+
+        def choose(w, _):
+            if self._loading or names[w.get_selected()] == self.rgb_cfg()["preset"]:
+                return
+            self.rgb_set("preset", names[w.get_selected()])
+            GLib.idle_add(lambda: self.rebuild("lighting") and False)
+        preset.connect("notify::selected", choose)
+        gs.add(preset)
+        bar = Gtk.Box(spacing=4)
+        self.rgb_btn = {}
+        for key, icon, tip in (("new", "list-add-symbolic", "Save as a new preset"),
+                               ("rename", "document-edit-symbolic", "Rename"),
+                               ("reset", "edit-undo-symbolic", "Back to this preset's defaults"),
+                               ("delete", "user-trash-symbolic", "Delete")):
+            b = Gtk.Button(icon_name=icon, tooltip_text=tip, css_classes=["flat"],
+                           valign=Gtk.Align.CENTER)
+            b.connect("clicked", lambda _b, k=key: self.rgb_preset_action(k))
+            self.rgb_btn[key] = b
+            bar.append(b)
+        gs.set_header_suffix(bar)
+        page.add(gs)
+
+        # ── colour ──
+        gc = Adw.PreferencesGroup(title="Colour")
+        keys = [k for k, _ in RGB.CHOICES]
+        colour = Adw.ComboRow(title="Colour", subtitle="Palette colours change with the wallpaper",
+                              model=Gtk.StringList.new([lbl for _, lbl in RGB.CHOICES]))
+        colour.set_selected(keys.index(cfg["colour"]) if cfg["colour"] in keys else 0)
+        colour.connect("notify::selected", lambda w, _: self.rgb_preset_set("colour", keys[w.get_selected()]))
+        self.rgb_chip = self.rgb_chip_widget(lambda: self._rgb_colour)
+        colour.add_suffix(self.rgb_chip)
+        gc.add(colour)
+        self.rgb_custom = Adw.ActionRow(title="Custom colour")
+        self.rgb_custom.add_suffix(self.rgb_colour_button(
+            "Lighting colour", cfg["custom"], lambda v: self.rgb_preset_set("custom", v)))
+        gc.add(self.rgb_custom)
+        self.rgb_vivid = Adw.SpinRow.new_with_range(0, 100, 10)
+        self.rgb_vivid.set_title("Vividness")
+        self.rgb_vivid.set_subtitle("LEDs wash out pale colours: push them towards full colour")
+        self.rgb_vivid.set_value(round(RGB.vivid_amount(cfg["vivid"]) * 100))
+        self.rgb_vivid.connect("notify::value",
+                               lambda w, _: self.rgb_preset_set("vivid", int(round(w.get_value()))))
+        gc.add(self.rgb_vivid)
+        page.add(gc)
+
+        # ── animation ──
+        ga = Adw.PreferencesGroup(title="Animation")
+        e = cfg["effect"]
+        ekeys = [k for k, _ in RGB.EFFECTS]
+        self.rgb_effect = Adw.ComboRow(title="Effect", model=Gtk.StringList.new([lbl for _, lbl in RGB.EFFECTS]))
+        self.rgb_effect.set_selected(ekeys.index(e["type"]))
+        self.rgb_effect.connect("notify::selected", lambda w, _: self.rgb_preset_set(
+            "effect", ekeys[w.get_selected()], sub="type"))
+        ga.add(self.rgb_effect)
+        dkeys = [k for k, _ in RGB.DIRECTIONS]
+        direction = Adw.ComboRow(title="Direction", subtitle="Waves, ripples and colour changes "
+                                 "(also at startup)", model=Gtk.StringList.new([l for _, l in RGB.DIRECTIONS]))
+        direction.set_selected(dkeys.index(cfg["direction"]))
+        direction.connect("notify::selected", lambda w, _: self.rgb_preset_set(
+            "direction", dkeys[w.get_selected()]))
+        ga.add(direction)
+        self.rgb_speed = Adw.SpinRow.new_with_range(1, 100, 5)
+        self.rgb_speed.set_title("Speed")
+        self.rgb_speed.set_value(e["speed"])
+        self.rgb_speed.connect("notify::value", lambda w, _: self.rgb_preset_set(
+            "effect", int(round(w.get_value())), sub="speed"))
+        ga.add(self.rgb_speed)
+        self.rgb_amount = Adw.SpinRow.new_with_range(0, 100, 5)
+        self.rgb_amount.set_title("Intensity")
+        self.rgb_amount.set_value(e["intensity"])
+        self.rgb_amount.connect("notify::value", lambda w, _: self.rgb_preset_set(
+            "effect", int(round(w.get_value())), sub="intensity"))
+        ga.add(self.rgb_amount)
+        pkeys = ["hotaru", "custom"]
+        self.rgb_palette = Adw.ComboRow(title="Colours", model=Gtk.StringList.new(
+            ["Hotaru palette (accent, tertiary, bright)", "Custom"]))
+        self.rgb_palette.set_selected(pkeys.index(e["palette"]))
+        self.rgb_palette.connect("notify::selected", lambda w, _: self.rgb_preset_set(
+            "effect", pkeys[w.get_selected()], sub="palette"))
+        ga.add(self.rgb_palette)
+        self.rgb_colours = Adw.ActionRow(title="Custom colours")
+
+        def set_colour(i, v):
+            cols = list(self.rgb_cfg()["effect"]["colours"])
+            cols[i] = v
+            self.rgb_preset_set("effect", cols, sub="colours")
+        for i, c in enumerate(e["colours"]):
+            self.rgb_colours.add_suffix(self.rgb_colour_button(
+                f"Colour {i + 1}", c, lambda v, i=i: set_colour(i, v)))
+        ga.add(self.rgb_colours)
+        page.add(ga)
+
+        # ── transition ──
+        gt = Adw.PreferencesGroup(title="When the colours change",
+                                  description="A new wallpaper, or switching to this preset")
+        tkeys = [k for k, _ in RGB.TRANSITIONS]
+        trans = Adw.ComboRow(title="Transition", model=Gtk.StringList.new([lbl for _, lbl in RGB.TRANSITIONS]))
+        trans.set_selected(tkeys.index(cfg["transition"]["type"]))
+        trans.connect("notify::selected", lambda w, _: self.rgb_preset_set(
+            "transition", tkeys[w.get_selected()], sub="type"))
+        gt.add(trans)
+        self.rgb_duration = Adw.SpinRow.new_with_range(0.2, 6.0, 0.1)
+        self.rgb_duration.set_digits(1)
+        self.rgb_duration.set_title("Duration (seconds)")
+        self.rgb_duration.set_value(cfg["transition"]["duration"])
+        self.rgb_duration.connect("notify::value", lambda w, _: self.rgb_preset_set(
+            "transition", round(w.get_value(), 1), sub="duration"))
+        gt.add(self.rgb_duration)
+        page.add(gt)
+
+        # ── devices ──
+        gd = Adw.PreferencesGroup(title="Devices", description="Colours per device are part of the preset")
         refresh = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER,
                              tooltip_text="Detect again", css_classes=["flat"])
         gd.set_header_suffix(refresh)
+        smodes = [k for k, _ in RGB.SMBUS]
+        smbus = Adw.ComboRow(title="SMBus devices", model=Gtk.StringList.new([lbl for _, lbl in RGB.SMBUS]),
+                             subtitle="RAM and some graphics cards share this bus with the RAM's "
+                                      "timing chip and sensors: writes there carry a small risk")
+        smbus.set_selected(smodes.index(cfg["smbus"]))
+        smbus.connect("notify::selected", lambda w, _: self.rgb_set("smbus", smodes[w.get_selected()]))
+        why = Gtk.MenuButton(icon_name="help-about-symbolic", valign=Gtk.Align.CENTER,
+                             tooltip_text="Why?", css_classes=["flat"])
+        why.set_popover(Gtk.Popover(child=Gtk.Label(
+            label=self.SMBUS_WHY, use_markup=True, wrap=True, max_width_chars=60, xalign=0,
+            margin_start=12, margin_end=12, margin_top=10, margin_bottom=10)))
+        smbus.add_suffix(why)
+        gd.add(smbus)
         rows = []
 
-        def class_row(cls, names):
+        def class_row(cls, members):
             cfg = self.rgb_cfg()
             own = cfg["classes"].get(cls) or {}
             ccfg = RGB.class_config(cfg, cls)
             counts = {}
-            for n in names:
+            for n in (m[3] for _i, m in members):
                 counts[n] = counts.get(n, 0) + 1
+            sub = ", ".join(f"{n} ×{k}" if k > 1 else n for n, k in counts.items())
+            if any(m[2] for _i, m in members):
+                sub += "  ·  SMBus"
             r = Adw.ExpanderRow(title=RGB.class_label(cls), show_enable_switch=True,
-                                subtitle=GLib.markup_escape_text(", ".join(
-                                    f"{n} ×{k}" if k > 1 else n for n, k in counts.items())))
+                                subtitle=GLib.markup_escape_text(sub))
             r.set_enable_expansion(ccfg["enabled"])
-            r.connect("notify::enable-expansion", lambda w, _: self.rgb_class_set(
-                cls, "enabled", None if w.get_enable_expansion() else False))
+            r.connect("notify::enable-expansion", lambda w, _: self.rgb_class_enable(
+                cls, w.get_enable_expansion()))
             d = {"colour": "000000"}
             d["chip"] = self.rgb_chip_widget(lambda: d["colour"])
             r.add_suffix(d["chip"])
-
-            opts = [(RGB.SAME, "Same as all devices")] + RGB.CHOICES
-            keys = [key for key, _ in opts]
+            icons = {"stick": "drive-harddisk-solid-state-symbolic", "card": "video-display-symbolic",
+                     "fan": "weather-tornado-symbolic", "pump": "weather-showers-symbolic",
+                     "strip": "view-continuous-symbolic", "other": "applications-electronics-symbolic",
+                     "keyboard": "input-keyboard-symbolic"}
+            for idx, dev in members:
+                for zone, kind, count, label in self.rgb_components(idx, cls):
+                    zname = dev[4][zone] if zone is not None and len(dev) > 4 and zone < len(dev[4]) else ""
+                    leds = dev[1][zone] if zone is not None else sum(dev[1])
+                    sub = " · ".join(x for x in (zname or (dev[3] if zone is None else ""),
+                                                 f"{leds} LED" + ("s" if leds != 1 else "")) if x)
+                    cr = Adw.ActionRow(title=GLib.markup_escape_text(label), activatable=True,
+                                       subtitle=GLib.markup_escape_text(sub))
+                    cr.add_prefix(Gtk.Image(icon_name=icons.get(kind, icons["other"])))
+                    cr.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+                    def relabel(w=cr, i=idx, zz=zone):
+                        for z2, _k, _c, lbl in self.rgb_components(i, cls):
+                            if z2 == zz:
+                                w.set_title(GLib.markup_escape_text(lbl))
+                    cr.connect("activated", lambda w, i=idx, zz=zone, k=kind, f=relabel:
+                               self.rgb_keyboard_editor(w, None, i) if k == "keyboard" else
+                               self.rgb_component_popover(w, None, i, zz, cls, k, f))
+                    r.add_row(cr)
+            opts = [(RGB.SAME, "Same as the preset")] + RGB.CHOICES
+            okeys = [key for key, _ in opts]
             cur = own.get("colour") or RGB.CLASS_DEFAULTS.get(cls, {}).get("colour") or RGB.SAME
             combo = Adw.ComboRow(title="Colour", model=Gtk.StringList.new([lbl for _, lbl in opts]))
-            combo.set_selected(keys.index(cur) if cur in keys else 0)
+            combo.set_selected(okeys.index(cur) if cur in okeys else 0)
             combo.connect("notify::selected", lambda w, _: self.rgb_class_set(
-                cls, "colour", keys[w.get_selected()]))
+                cls, "colour", okeys[w.get_selected()]))
             r.add_row(combo)
-
             d["custom"] = Adw.ActionRow(title="Custom colour")
-            btn = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(title=f"{RGB.class_label(cls)} colour",
-                                                               with_alpha=False),
-                                        valign=Gtk.Align.CENTER)
-            c = Gdk.RGBA()
-            c.parse("#" + str(ccfg["custom"]).lstrip("#"))
-            btn.set_rgba(c)
-            btn.connect("notify::rgba", lambda b, _: self.rgb_class_set(cls, "custom", "#%02x%02x%02x" % tuple(
-                round(v * 255) for v in (b.get_rgba().red, b.get_rgba().green, b.get_rgba().blue))))
-            d["custom"].add_suffix(btn)
+            d["custom"].add_suffix(self.rgb_colour_button(
+                f"{RGB.class_label(cls)} colour", ccfg["custom"],
+                lambda v: self.rgb_class_set(cls, "custom", v)))
             r.add_row(d["custom"])
-
             d["vivid"] = Adw.SpinRow.new_with_range(0, 100, 10)
             d["vivid"].set_title("Vividness")
             d["vivid"].set_value(round(RGB.vivid_amount(ccfg["vivid"]) * 100))
@@ -2412,69 +3217,98 @@ class HotaruWindow(Adw.ApplicationWindow):
             reset.add_suffix(Gtk.Image(icon_name="edit-undo-symbolic"))
 
             def on_reset(*_):
-                classes = dict(self.rgb_cfg()["classes"])
-                classes.pop(cls, None)
-                self.rgb_set("classes", classes)
-                fill(list(self._rgb_found))
+                c = self.rgb_cfg()
+                c["presets"][c["preset"]]["classes"].pop(cls, None)
+                self.rgb_save(c)
+                GLib.idle_add(lambda: self._rgb_fill(self._rgb_found))
             reset.connect("activated", on_reset)
             r.add_row(reset)
             self.rgb_devs[cls] = d
             return r
 
-        def fill(names):
+        def fill(found):
             for r in rows:
                 gd.remove(r)
             rows.clear()
             self.rgb_devs = {}
-            self._rgb_found = names if isinstance(names, list) else []
-            if names is None:
+            if isinstance(found, list):
+                self._rgb_found = found
+            if found is None:
                 rows.append(Adw.ActionRow(title="Detecting devices…"))
-            elif names == "failed":
+            elif found == "failed":
                 rows.append(Adw.ActionRow(title="Detection failed",
                                           subtitle="Try again with the button above"))
-            elif not names:
+            elif not found:
                 rows.append(Adw.ActionRow(title="No devices found",
                                           subtitle="Mainboard and RAM need the i2c-dev module"))
             else:
                 by_class = {}   # in OpenRGB's order
-                for cls, name in names:
-                    by_class.setdefault(cls, []).append(name)
+                for i, dev in enumerate(found):
+                    by_class.setdefault(dev[0], []).append((i, dev))
                 was, self._loading = self._loading, True   # building rows saves nothing
                 for cls, members in by_class.items():
                     rows.append(class_row(cls, members))
                 self._loading = was
             for r in rows:
                 gd.add(r)
-            refresh.set_sensitive(names is not None)
+            refresh.set_sensitive(found is not None)
+            self._rgb_scene = None   # the layout may have changed: start the preview anew
             self.rgb_sync()
             return False
 
         def detect(*_):
+            self._rgb_detecting = True
             fill(None)
 
             def work():
                 try:
                     r = subprocess.run([str(BIN / "hotaru-rgb"), "--list"], capture_output=True,
                                        text=True, timeout=150)
-                    names = [tuple(ln.split("\t", 1)) for ln in r.stdout.splitlines()
-                             if "\t" in ln] if r.returncode == 0 else "failed"
+                    found = []
+                    for ln in r.stdout.splitlines():
+                        parts = ln.split("\t")
+                        if len(parts) >= 4:
+                            zones = [int(z) for z in parts[1].split(",") if z.isdigit()] or [1]
+                            names = parts[4].split("|") if len(parts) > 4 and parts[4] else []
+                            km = None
+                            if len(parts) > 5 and parts[5]:
+                                try:
+                                    km = json.loads(parts[5])
+                                except ValueError:
+                                    km = None
+                            found.append((parts[0], zones, parts[2] == "smbus", parts[3], names, km))
+                    if r.returncode != 0:
+                        found = "failed"
                 except (OSError, subprocess.SubprocessError):
-                    names = "failed"
-                GLib.idle_add(fill, names)
+                    found = "failed"
+
+                def done():
+                    self._rgb_detecting = False
+                    return self._rgb_fill(found)   # the page as it is now (it may be rebuilt)
+                GLib.idle_add(done)
             threading.Thread(target=work, daemon=True).start()
         refresh.connect("clicked", detect)
         page.add(gd)
 
         gm = Adw.PreferencesGroup(title="More")
-        gm.add(self.launch_row("Open OpenRGB", "", ["openrgb"]))
+        gm.add(self.launch_row("Open OpenRGB", "Its own effects only show while "
+                               "“Hotaru controls the lights” is off", ["openrgb"]))
         page.add(gm)
 
-        self.rgb_rows = [colour, self.rgb_custom, self.rgb_vivid, self.rgb_bright, gd]
+        self.rgb_rows = [gp, gs, gc, ga, gt, gd, bright]
+        self.rgb_status_update()
         self._rgb_colour = "000000"
         self.rgb_devs = {}
-        # detection probes SMBus/USB for seconds: only once the page is opened
-        self._rgb_detect = detect
-        fill(None)
+        self._rgb_fill = fill
+        if self._rgb_found:   # a rebuild (other preset): no need to detect again
+            fill(self._rgb_found)
+            self._rgb_detect = None
+        elif getattr(self, "_rgb_detecting", False):   # still running: it fills this page
+            fill(None)
+            self._rgb_detect = None
+        else:   # detection probes SMBus/USB for seconds: only once the page is opened
+            self._rgb_detect = detect
+            fill(None)
         return page
 
     # ── terminal ─────────────────────────────────────────────────────────

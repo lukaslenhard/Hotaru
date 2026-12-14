@@ -1,6 +1,6 @@
 {
   "from_wallpaper": true,
-  "scheme": "scheme-tonal-spot",
+  "scheme": "scheme-expressive",
   "prefer": "saturation",
   "preset": "kohaku",
   "accent": null,
@@ -11,26 +11,198 @@
     "zen": true
   },
   "rgb": {
-    "vivid": 100,
-    "classes": {
-      "motherboard": {
-        "colour": "custom",
-        "custom": "#ffffff",
-        "vivid": 100
+    "enabled": true,
+    "brightness": 100,
+    "disabled": [],
+    "smbus": "animate",
+    "zones": {
+      "ASUS TUF GAMING B850M-PLUS II#0": {
+        "kind": "pump",
+        "count": 1
       },
-      "monitor": {
-        "colour": "off",
-        "enabled": false
-      },
-      "gpu": {
-        "colour": "tertiary"
-      },
-      "dram": {
-        "colour": "tertiary",
-        "custom": "ffffff"
+      "ASUS TUF GAMING B850M-PLUS II#2": {
+        "kind": "other",
+        "count": 1,
+        "name": "?"
       }
     },
-    "colour": "accent",
-    "custom": "#a51d2d"
+    "keycaps": {
+      "MCHOSE Ace60 Pro Nordic": "de"
+    },
+    "preset": "Fireflies",
+    "presets": {
+      "Hotaru": {
+        "colour": "accent",
+        "custom": "#a51d2d",
+        "vivid": 100,
+        "classes": {
+          "motherboard": {
+            "colour": "custom",
+            "custom": "#ffffff",
+            "vivid": 100
+          },
+          "monitor": {
+            "colour": "off"
+          },
+          "gpu": {
+            "colour": "tertiary"
+          },
+          "dram": {
+            "colour": "tertiary",
+            "custom": "#ffffff"
+          }
+        },
+        "direction": "up",
+        "keys": {},
+        "effect": {
+          "type": "flow",
+          "speed": 40,
+          "intensity": 35,
+          "palette": "hotaru",
+          "colours": [
+            "#ff6a3d",
+            "#b24bf3",
+            "#3dd6ff"
+          ]
+        },
+        "transition": {
+          "type": "wave",
+          "duration": 3.0
+        }
+      },
+      "Fireflies": {
+        "colour": "accent",
+        "custom": "#ffb46b",
+        "vivid": 100,
+        "classes": {
+          "dram": {
+            "colour": "accent"
+          },
+          "gpu": {
+            "colour": "accent"
+          },
+          "motherboard": {
+            "colour": "tertiary"
+          }
+        },
+        "direction": "up",
+        "keys": {},
+        "effect": {
+          "type": "fireflies",
+          "speed": 45,
+          "intensity": 5,
+          "palette": "hotaru",
+          "colours": [
+            "#ff6a3d",
+            "#b24bf3",
+            "#3dd6ff"
+          ]
+        },
+        "transition": {
+          "type": "wave",
+          "duration": 3.0
+        }
+      },
+      "Aurora": {
+        "colour": "accent",
+        "custom": "#ffb46b",
+        "vivid": 50,
+        "classes": {
+          "motherboard": {
+            "colour": "same"
+          },
+          "keyboard": {
+            "colour": "tertiary",
+            "vivid": 100
+          }
+        },
+        "direction": "down",
+        "keys": {},
+        "effect": {
+          "type": "wave",
+          "speed": 30,
+          "intensity": 70,
+          "palette": "hotaru",
+          "colours": [
+            "#ff6a3d",
+            "#b24bf3",
+            "#3dd6ff"
+          ]
+        },
+        "transition": {
+          "type": "wave",
+          "duration": 2.0
+        }
+      },
+      "Calm": {
+        "colour": "accent",
+        "custom": "#ffb46b",
+        "vivid": 50,
+        "classes": {},
+        "direction": "down",
+        "keys": {},
+        "effect": {
+          "type": "breathing",
+          "speed": 30,
+          "intensity": 45,
+          "palette": "hotaru",
+          "colours": [
+            "#ff6a3d",
+            "#b24bf3",
+            "#3dd6ff"
+          ]
+        },
+        "transition": {
+          "type": "fade",
+          "duration": 1.5
+        }
+      },
+      "Static": {
+        "colour": "accent",
+        "custom": "#ffb46b",
+        "vivid": 50,
+        "classes": {},
+        "direction": "down",
+        "keys": {},
+        "effect": {
+          "type": "static",
+          "speed": 40,
+          "intensity": 35,
+          "palette": "hotaru",
+          "colours": [
+            "#ff6a3d",
+            "#b24bf3",
+            "#3dd6ff"
+          ]
+        },
+        "transition": {
+          "type": "fade",
+          "duration": 0.8
+        }
+      },
+      "Rainbow": {
+        "colour": "accent",
+        "custom": "#ffb46b",
+        "vivid": 100,
+        "classes": {},
+        "direction": "down",
+        "keys": {},
+        "effect": {
+          "type": "rainbow",
+          "speed": 50,
+          "intensity": 60,
+          "palette": "hotaru",
+          "colours": [
+            "#ff6a3d",
+            "#b24bf3",
+            "#3dd6ff"
+          ]
+        },
+        "transition": {
+          "type": "wave",
+          "duration": 3.0
+        }
+      }
+    }
   }
 }

@@ -27,7 +27,7 @@ Generated files (do not edit by hand, they are overwritten):
     ~/.cache/hotaru/logo.png              fastfetch logo (from templates/logo.svg)
     ~/.config/gtk-{3,4}.0/colors.css      GTK3 Breeze colours; gtk-4.0/hotaru.css for libadwaita
     VS Code "Hotaru" theme, ~/.cache/wal/colors.json (Zen via Pywalfox), Discord mod themes
-    RGB lighting via OpenRGB (hotaru-rgb, in the background)
+    RGB lighting via OpenRGB (hotaru-rgb: its daemon brings the new colours in as a wave)
     [Colors:*] + [WM] in ~/.config/kdeglobals, ~/.local/share/color-schemes/Hotaru.colors  Qt/KDE apps
 """
 import colorsys

@@ -5,9 +5,13 @@ A 3D cover-flow carousel of the wallpaper folder over a blurred preview
 of the one in focus. wallpaper.sh does the setting (and the recolour);
 this only chooses.
 
-    ← → / h l / wheel / drag   browse            Enter / click centre   apply
+It opens on the folders (subfolders of the wallpaper folder, each a fanned stack
+of its pictures); Enter opens one, Backspace goes back to the folders.
+
+    ← → / h l / wheel / drag   browse            Enter / click centre   open / apply
     PgUp PgDn / Home End       jump              Ctrl+R / Tab           spin to a random one
-    type                       filter by name    Esc                    clear filter / close
+    type                       search all        Backspace              back to the folders
+    Esc                        clear search / close
 Run it again to close it.
 
     hotaru-wallpaper [--current FILE] FILE...    (wallpaper.sh pick passes the list)
@@ -39,7 +43,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk4LayerShell", "1.0")
-from gi.repository import Gdk, GdkPixbuf, GLib, Graphene, Gsk, Gtk  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 from gi.repository import Gtk4LayerShell as LS  # noqa: E402
 
 HOME = Path.home()
@@ -87,6 +91,7 @@ def css(p):
     .shade {{ background: radial-gradient(ellipse at 50% 45%, {a(p['base'], 0.35)} 0%,
                                           {a(p['base'], 0.72)} 60%, {a(p['base'], 0.94)} 100%); }}
     .title {{ font-size: 10pt; font-weight: 800; letter-spacing: 6px; color: #{p['ember']}; }}
+    .crumb {{ color: {a(p['text'], 0.55)}; }}
     .search {{ font-size: 10.5pt; padding: 4px 14px; border-radius: 99px;
                background: {a(p['ember'], 0.16)}; border: 1px solid {a(p['ember'], 0.45)}; }}
     .name {{ font-size: 22pt; font-weight: 800; letter-spacing: 0.5px; }}
@@ -189,6 +194,49 @@ class Item:
         self.size = None
         self.thumb = None
         self.hires = None
+
+
+class Folder:
+    """A folder as one card: a fanned stack of up to three of its pictures."""
+    ALL = "\x00all"   # key of the "All wallpapers" folder
+
+    def __init__(self, key, name, items, current):
+        self.key, self.name, self.items = key, name, items
+        self.path = "folder:" + key
+        self.folder = ""
+        self.size = (0, 0)
+        # the current wallpaper on top when it is in here, then spread through the folder
+        n = len(items)
+        picks = [items[int(i * n / 3)] for i in range(min(3, n))]
+        cur = next((it for it in items if it.path == current), None)
+        if cur:
+            picks = [cur] + [it for it in picks if it is not cur][:2]
+        self.covers = picks
+        self.has_current = cur is not None
+
+    @property
+    def thumb(self):
+        return self.covers[0].thumb if self.covers else None
+
+    @property
+    def hires(self):
+        return self.covers[0].hires if self.covers else None
+
+
+def folders_of(items, root, current):
+    """[Folder]: All, then the subfolders by name, then the loose files of the main folder.
+    Empty when there are no subfolders (then the picker shows the pictures right away)."""
+    groups = {}
+    for it in items:
+        groups.setdefault(it.folder, []).append(it)
+    if len([k for k in groups if k]) < 1:
+        return []
+    out = [Folder(Folder.ALL, "All wallpapers", items, current)]
+    for key in sorted((k for k in groups if k), key=str.lower):
+        out.append(Folder(key, key.replace("/", " › "), groups[key], current))
+    if "" in groups:
+        out.append(Folder("", "Main folder", groups[""], current))
+    return out
 
 
 # ── the carousel ─────────────────────────────────────────────────────────
@@ -329,8 +377,12 @@ class Carousel(Gtk.Widget):
                     op *= 1 - ease_out(k)
             if op <= 0.01:
                 continue
-            self.draw_card(snap, self.items[i], w / 2 + x, cy + ty, s, rot, op, cw, ch,
-                           focus=max(0.0, 1 - abs(d)), current=self.items[i].path == self.picker.current)
+            it = self.items[i]
+            focus = max(0.0, 1 - abs(d))
+            if isinstance(it, Folder):
+                self.draw_stack(snap, it, w / 2 + x, cy + ty, s, rot, op, cw, ch, focus)
+            self.draw_card(snap, it, w / 2 + x, cy + ty, s, rot, op, cw, ch, focus=focus,
+                           current=it.has_current if isinstance(it, Folder) else it.path == self.picker.current)
         self.draw_scrub(snap, w, h)
 
     def draw_card(self, snap, it, cx, cy, s, rot, op, cw, ch, focus, current):
@@ -371,6 +423,8 @@ class Carousel(Gtk.Widget):
         # the card
         snap.push_rounded_clip(rr)
         self.append_cover(snap, tex, cw, ch)
+        if isinstance(it, Folder):
+            self.draw_label(snap, it, cw, ch, focus)
         # dim the ones on the side
         if focus < 1:
             snap.append_color(rgba(p["base"], 0.45 * (1 - focus)), rect)
@@ -401,6 +455,64 @@ class Carousel(Gtk.Widget):
             snap.pop()
 
         snap.pop()
+        snap.restore()
+
+    # the two pictures behind a folder's front card: fanned out, more so when in focus
+    FAN = ((-9.0, -0.24, -0.02), (8.0, 0.24, -0.05))
+
+    def draw_stack(self, snap, folder, cx, cy, s, rot, op, cw, ch, focus):
+        p = self.p
+        spread = 0.55 + 0.45 * ease_out(focus)
+        rect = R(-cw / 2, -ch / 2, cw, ch)
+        rr = RR(rect, 18)
+        snap.save()
+        snap.translate(P(cx, cy))
+        snap.perspective(1100)
+        snap.rotate_3d(rot, Y_AXIS)
+        snap.scale(s, s)
+        snap.push_opacity(op)
+        for k in (1, 0):
+            if k + 1 >= len(folder.covers):
+                continue
+            ang, dx, dy = self.FAN[k]
+            snap.save()
+            snap.translate(P(dx * cw * spread, dy * ch * spread))
+            snap.rotate(ang * spread)
+            snap.scale(0.9, 0.9)
+            snap.append_outset_shadow(rr, rgba("000000", 0.5), 0, 12, 0, 30)
+            snap.push_rounded_clip(rr)
+            self.append_cover(snap, folder.covers[k + 1].thumb, cw, ch)
+            snap.append_color(rgba(p["base"], 0.30 + 0.30 * (1 - focus)), rect)
+            snap.pop()
+            snap.append_border(rr, [1] * 4, [rgba(p["text"], 0.16)] * 4)
+            snap.restore()
+        snap.pop()
+        snap.restore()
+
+    def draw_label(self, snap, folder, cw, ch, focus):
+        """Bottom of a folder's front card: a soft shade and a count pill."""
+        p = self.p
+        rect = R(-cw / 2, ch / 2 - ch * 0.34, cw, ch * 0.34)
+        snap.append_linear_gradient(rect, P(0, ch / 2 - ch * 0.34), P(0, ch / 2),
+                                    [self.stop(0, rgba(p["base"], 0)),
+                                     self.stop(1, rgba(p["base"], 0.75))])
+        n = len(folder.items)
+        lay = self.create_pango_layout(f"{n} WALLPAPER{'S' * (n != 1)}")
+        fd = Pango.FontDescription.from_string("Noto Sans Bold 9")
+        lay.set_font_description(fd)
+        attrs = Pango.AttrList()
+        attrs.insert(Pango.attr_letter_spacing_new(2 * Pango.SCALE))
+        lay.set_attributes(attrs)
+        tw, th = lay.get_pixel_size()
+        px, py = -cw / 2 + 22, ch / 2 - 22 - th - 8
+        pill = RR(R(px, py, tw + 22, th + 8), (th + 8) / 2)
+        snap.push_rounded_clip(pill)
+        snap.append_color(rgba(p["ember"], 0.22 + 0.55 * focus), pill.bounds)
+        snap.pop()
+        snap.append_border(pill, [1] * 4, [rgba(p["ember"], 0.55 + 0.4 * focus)] * 4)
+        snap.save()
+        snap.translate(P(px + 11, py + 4))
+        snap.append_layout(lay, rgba(p["base"] if focus > 0.5 else p["text"]))
         snap.restore()
 
     @staticmethod
@@ -529,6 +641,9 @@ class Picker(Gtk.ApplicationWindow):
         self.current = current
         root = wall_dir()
         self.all = [Item(f, root) for f in files]
+        self.folders = folders_of(self.all, root, current)
+        # folder level first (on the folder of the current wallpaper), if there are folders
+        self.folder = None if self.folders else Folder(Folder.ALL, "", self.all, current)
         self.query = ""
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.hires = OrderedDict()
@@ -564,6 +679,8 @@ class Picker(Gtk.ApplicationWindow):
 
         head = Gtk.Box(spacing=14, halign=Gtk.Align.CENTER, margin_top=54)
         head.append(Gtk.Label(label="WALLPAPER", css_classes=["title"]))
+        self.crumb = Gtk.Label(css_classes=["title", "crumb"], visible=False)
+        head.append(self.crumb)
         self.search = Gtk.Label(css_classes=["search"], visible=False)
         head.append(self.search)
         self.head = head
@@ -589,10 +706,6 @@ class Picker(Gtk.ApplicationWindow):
         col.append(info)
 
         hint = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, margin_bottom=40)
-        for k, txt in (("← →", "browse"), ("Enter", "apply"), ("Tab", "surprise me"),
-                       ("type", "search"), ("Esc", "close")):
-            hint.append(Gtk.Label(label=k, css_classes=["hint", "key"]))
-            hint.append(Gtk.Label(label=txt + "   ", css_classes=["hint"]))
         self.hint = hint
         col.append(hint)
         for wdg in (head, info, hint):
@@ -616,15 +729,45 @@ class Picker(Gtk.ApplicationWindow):
             self.settle_at = None
             for j in (c.target, c.target + 1, c.target - 1):
                 if 0 <= j < len(c.items):
-                    self.want_hires(c.items[j])
+                    it = c.items[j]
+                    if isinstance(it, Folder):
+                        if j == c.target and it.covers:
+                            self.want_hires(it.covers[0])
+                    else:
+                        self.want_hires(it)
         if c.out and now - c.out[0] > (OUTRO_MS if c.out[1] == "apply" else CLOSE_MS) / 1000:
             if not self.closing:
                 self.closing = True
                 GLib.idle_add(self.close)
 
+    def set_hints(self):
+        while (w := self.hint.get_first_child()) is not None:
+            self.hint.remove(w)
+        if self.folder is None:
+            keys = (("← →", "browse"), ("Enter", "open"), ("type", "search"), ("Esc", "close"))
+        else:
+            keys = (("← →", "browse"), ("Enter", "apply"), ("Tab", "surprise me"),
+                    ("type", "search")) + ((("⌫", "folders"),) if self.folders else ()) + \
+                   (("Esc", "close"),)
+        for k, txt in keys:
+            self.hint.append(Gtk.Label(label=k, css_classes=["hint", "key"]))
+            self.hint.append(Gtk.Label(label=txt + "   ", css_classes=["hint"]))
+
+    def open_folder(self, folder, keep=None):
+        """Into a folder (None: back to the folders), cards rising in again."""
+        c = self.car
+        was = self.folder
+        self.folder = folder
+        self.query = ""
+        c.t0 = c.now()
+        self.refilter(keep=keep if folder is not None else (was.path if was else None))
+
     def on_select(self, i, initial=False):
         c = self.car
         it = c.items[i]
+        if isinstance(it, Folder):
+            self.on_select_folder(i, it, initial)
+            return
         prev_i = getattr(self, "_shown", None)
         self._shown = i
         # name slides in from the direction we're travelling
@@ -647,6 +790,23 @@ class Picker(Gtk.ApplicationWindow):
         self.meta.set_label("   ·   ".join(bits))
         self.badge.set_visible(it.path == self.current)
         self.settle_at = c.now() + 0.12
+        GLib.timeout_add(90, self.update_backdrop, i)
+
+    def on_select_folder(self, i, it, initial):
+        prev_i = getattr(self, "_shown", None)
+        self._shown = i
+        if initial or prev_i is None:
+            trans = Gtk.StackTransitionType.NONE
+        else:
+            trans = Gtk.StackTransitionType.SLIDE_LEFT if i > prev_i else Gtk.StackTransitionType.SLIDE_RIGHT
+        nxt = "1" if self.names.get_visible_child_name() == "0" else "0"
+        self.name_labels[int(nxt)].set_label(it.name)
+        self.names.set_transition_type(trans)
+        self.names.set_visible_child_name(nxt)
+        n = len(it.items)
+        self.meta.set_label(f"{n} wallpaper{'s' * (n != 1)}   ·   folder {i + 1} / {len(self.car.items)}")
+        self.badge.set_visible(it.has_current)
+        self.settle_at = self.car.now() + 0.12
         GLib.timeout_add(90, self.update_backdrop, i)
 
     def update_backdrop(self, i):
@@ -694,7 +854,8 @@ class Picker(Gtk.ApplicationWindow):
                 _, old = self.hires.popitem(last=False)
                 old.hires = None
         c = self.car
-        if c.items and c.items[c.target] is it:
+        if c.items and (c.items[c.target] is it or (isinstance(c.items[c.target], Folder)
+                                                     and c.items[c.target].covers[:1] == [it])):
             self.update_backdrop(c.target)
         return False
 
@@ -708,9 +869,22 @@ class Picker(Gtk.ApplicationWindow):
 
     def refilter(self, keep=None):
         c = self.car
-        old = c.items[c.target].path if c.items else keep
+        old = keep if keep is not None else (c.items[c.target].path if c.items else None)
         q = self.query.lower()
-        items = [it for it in self.all if q in (it.name + " " + it.folder + " " + Path(it.path).name).lower()]
+        if self.folder is None and not q:   # the folders
+            items = self.folders
+            if old is None or not any(f.path == old for f in items):
+                old = next((f.path for f in items[1:] if f.has_current), items[0].path)
+        else:
+            pool = self.all if self.folder is None else self.folder.items
+            items = [it for it in pool if q in (it.name + " " + it.folder + " " + Path(it.path).name).lower()]
+            if old is None or old.startswith("folder:"):
+                old = self.current
+        crumb = self.folder.name if self.folder is not None and self.folders else \
+            ("FOLDERS" if self.folder is None and not q else "")
+        self.crumb.set_label(f"›   {crumb.upper()}" if crumb else "")
+        self.crumb.set_visible(bool(crumb))
+        self.set_hints()
         self.search.set_visible(bool(self.query))
         self.search.set_label(f"⌕  {self.query}")
         if not items:
@@ -733,7 +907,11 @@ class Picker(Gtk.ApplicationWindow):
         c = self.car
         if not c.items or c.out:
             return
-        path = c.items[c.target].path
+        it = c.items[c.target]
+        if isinstance(it, Folder):
+            self.open_folder(it, keep=self.current)
+            return
+        path = it.path
         c.out = (c.now(), "apply")
         if path != self.current:
             subprocess.Popen([WALLPAPER_SH, path], start_new_session=True,
@@ -777,6 +955,8 @@ class Picker(Gtk.ApplicationWindow):
             if self.query:
                 self.query = self.query[:-1]
                 self.refilter()
+            elif self.folder is not None and self.folders:
+                self.open_folder(None)
         elif not ctrl:
             ch = chr(Gdk.keyval_to_unicode(keyval)) if Gdk.keyval_to_unicode(keyval) else ""
             if ch and ch.isprintable() and not (ch in "hjkl" and not self.query):

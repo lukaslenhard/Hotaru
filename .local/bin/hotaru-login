@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""hotaru-login 蛍: the login screen (Plasma Login Manager) in the Hotaru look.
+
+    hotaru-login          copy Hotaru's colours, fonts and cursor to the login screen and
+                          put the current wallpaper behind it (asks for your password once)
+    hotaru-login --undo   back to how it was before the first run
+
+What it changes (the same files KDE's own "Apply Plasma settings" writes):
+    /var/lib/plasmalogin/.config/{kdeglobals,kcminputrc,fontconfig/fonts.conf}
+    /var/lib/plasmalogin/wallpapers/hotaru.<ext>     the wallpaper
+    /etc/plasmalogin.conf  [Greeter] WallpaperPluginId=org.kde.image and its Image
+The first run keeps a copy of /etc/plasmalogin.conf as /etc/plasmalogin.conf.hotaru-backup.
+Run it again after changing the wallpaper or palette to update the login screen.
+"""
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+CONF = Path("/etc/plasmalogin.conf")
+BACKUP = Path("/etc/plasmalogin.conf.hotaru-backup")
+GREETER_USER = "plasmalogin"
+# plasmarc is left out: here it only lists your own wallpaper paths
+FILES = ["kdeglobals", "kcminputrc", "fontconfig/fonts.conf"]
+WALL_GROUP = "[Greeter][Wallpaper][org.kde.image][General]"
+
+
+def wallpaper():
+    home = Path.home()
+    state = Path(os.environ.get("XDG_CACHE_HOME", home / ".cache")) / "ember" / "wallpaper"
+    try:
+        cur = Path(state.read_text().strip())
+        if cur.is_file():
+            return cur
+    except OSError:
+        pass
+    default = home / "Pictures" / "Wallpapers" / "Hotaru" / "star-trails-valley.jpg"
+    return default if default.is_file() else None
+
+
+def stage():
+    """As the user: gather the files into a folder root can read, then hand over."""
+    cfg = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    tmp = Path(tempfile.mkdtemp(prefix="hotaru-login-"))
+    os.chmod(tmp, 0o755)
+    for f in FILES:
+        src = cfg / f
+        if src.is_file():
+            (tmp / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, tmp / f)
+    wall = wallpaper()
+    if wall:
+        shutil.copyfile(wall, tmp / ("wallpaper" + wall.suffix.lower()))
+    for p in tmp.rglob("*"):
+        os.chmod(p, 0o755 if p.is_dir() else 0o644)
+    print("Hotaru: the login screen gets your colours, fonts, cursor"
+          + (f" and {wall.name}" if wall else "") + ". Your password, please:")
+    cmd = ["sudo", sys.executable, str(Path(__file__).resolve()), "--root", str(tmp)]
+    try:
+        return subprocess.run(cmd).returncode
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def set_conf(text, image):
+    """/etc/plasmalogin.conf with Hotaru's wallpaper settings, everything else kept."""
+    out, section, done_plugin = [], None, False
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("["):
+            if section == "[Greeter]" and not done_plugin:
+                out.append("WallpaperPluginId=org.kde.image")
+                done_plugin = True
+            section = s
+            if s == WALL_GROUP:
+                continue
+        if section == WALL_GROUP:
+            continue
+        if section == "[Greeter]" and s.startswith("WallpaperPluginId="):
+            if not done_plugin:
+                out.append("WallpaperPluginId=org.kde.image")
+                done_plugin = True
+            continue
+        out.append(line)
+    if section == "[Greeter]" and not done_plugin:
+        out.append("WallpaperPluginId=org.kde.image")
+        done_plugin = True
+    if not done_plugin:
+        out += ["", "[Greeter]", "WallpaperPluginId=org.kde.image"]
+    if image:
+        while out and not out[-1].strip():
+            out.pop()
+        out += ["", WALL_GROUP, f"Image=file://{image}"]
+    return "\n".join(out).strip("\n") + "\n"
+
+
+def as_greeter(fn):
+    """Write as the greeter account (like KDE's helper), not as root."""
+    pw = pwd.getpwnam(GREETER_USER)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setgid(pw.pw_gid)
+            os.setuid(pw.pw_uid)
+            fn(Path(pw.pw_dir))
+            os._exit(0)
+        except Exception as e:   # noqa: BLE001
+            print(f"hotaru-login: {e}", file=sys.stderr)
+            os._exit(1)
+    _, st = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(st)
+
+
+def root(src):
+    src = Path(src)
+    if not CONF.exists():
+        CONF.write_text("")
+    if not BACKUP.exists():
+        shutil.copy2(CONF, BACKUP)
+    walls = list(src.glob("wallpaper.*"))
+
+    def write(home):
+        conf = home / ".config"
+        for f in FILES:
+            if (src / f).is_file():
+                (conf / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src / f, conf / f)
+                os.chmod(conf / f, 0o644)
+        shutil.rmtree(home / ".cache", ignore_errors=True)   # stale theme caches
+    if as_greeter(write) != 0:
+        return 1
+    home = Path(pwd.getpwnam(GREETER_USER).pw_dir)
+    image = None
+    if walls:   # wallpapers/ belongs to root (KDE's helper writes it as root): copy as root
+        d = home / "wallpapers"
+        if d.is_symlink():
+            print(f"hotaru-login: {d} is a symlink, not touching it", file=sys.stderr)
+            return 1
+        if not d.exists():
+            d.mkdir(mode=0o755)
+        for old in d.glob("hotaru.*"):
+            old.unlink()
+        image = d / ("hotaru" + walls[0].suffix)
+        shutil.copyfile(walls[0], image)
+        os.chmod(image, 0o644)
+    CONF.write_text(set_conf(CONF.read_text(), image))
+    print(f"Done: log out (or restart) to see it. Undo: hotaru-login --undo  (backup: {BACKUP})")
+    return 0
+
+
+def undo():
+    if os.geteuid() != 0:
+        return subprocess.run(["sudo", sys.executable, str(Path(__file__).resolve()), "--undo"]).returncode
+    if not BACKUP.exists():
+        print("hotaru-login: nothing to undo (no backup)")
+        return 1
+    shutil.copy2(BACKUP, CONF)
+    print(f"Restored {CONF}. The copied colours stay until KDE's Login Screen settings "
+          "apply others (System Settings > Login Screen > Apply Plasma settings).")
+    return 0
+
+
+def main(argv):
+    if "--root" in argv and os.geteuid() == 0:
+        return root(argv[argv.index("--root") + 1])
+    if "--undo" in argv:
+        return undo()
+    if argv[1:2] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    try:
+        pwd.getpwnam(GREETER_USER)
+    except KeyError:
+        print("hotaru-login: Plasma Login Manager is not installed (no 'plasmalogin' user)",
+              file=sys.stderr)
+        return 1
+    return stage()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -46,9 +46,11 @@ wallpaper and the whole desktop recolours itself.
   pairing, Wi-Fi with an inline password field, VPNs.
 - **Terminal greeting:** `hotaru-fetch` centres the logo and a big 蛍 and spreads
   the system info across the full width of the terminal.
-- **Wallpaper picker** (`Super + Shift + W`): a big-preview grid. A set of
-  free night-time wallpapers (fireflies, torii, Kyoto lanterns, night sakura)
-  goes in `~/Pictures/Wallpapers/Hotaru`.
+- **Wallpaper picker** (`Super + Shift + W`): a 3D cover flow that opens on
+  your folders, each shown as a fanned stack of its pictures; Enter opens one,
+  Backspace goes back. The default wallpaper, *star trails over a firefly
+  meadow*, comes with Hotaru in `~/Pictures/Wallpapers/Hotaru`; more free
+  night-time wallpapers (fireflies, torii, Kyoto lanterns, night sakura) go there too.
 - **Control center:** Hotaru Settings is the one place for everything: also
   battery warnings and charge limit, night light (schedule or sunset to
   sunrise), wallpaper slideshow, desktop widgets, touchpad, screenshots and
@@ -236,6 +238,7 @@ Turn it off in Hotaru Settings → Updates → *Include Hotaru updates*.
 
 Wallpapers in the screenshots, from Wikimedia Commons:
 
+- Default wallpaper, star trails over a firefly meadow (`star-trails-valley.jpg`, shipped with Hotaru): [*Fireflies and Star Trails at Wilkes Ecology Preserve, Summer 2025*](https://commons.wikimedia.org/wiki/File:Fireflies-and-Star-Trails-at-Wilkes-Ecology-Preserve-Summer-2025.jpg) by Tyler Savitski, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0)
 - Night sakura and train: [*Itabu-Station illumination Cherry-Blossoms*](https://commons.wikimedia.org/wiki/File:Itabu-Station_illumination_Cherry-Blossoms.jpg) by MaedaAkihiko, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0)
 - Milky Way: [*Milky Way - View from Mt. Chōgatake*](https://commons.wikimedia.org/wiki/File:Milky_Way_-_View_from_Mt._Ch%C5%8Dgatake_-_29_July_2012.jpg) by Daisuke Tashiro, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0)
 - Fireflies: [*Lupines and Fireflies No. 4*](https://commons.wikimedia.org/wiki/File:Lupines_and_Fireflies_No._4_(14505155544).jpg) by Mike Lewinski, [CC BY 2.0](https://creativecommons.org/licenses/by/2.0)

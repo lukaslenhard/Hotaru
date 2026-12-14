@@ -23,9 +23,9 @@ list() { find -L "$WALLDIR" -path '*/.*' -prune -o -type f \( -iname '*.png' -o 
 current() { [[ -s $STATE ]] && cat "$STATE"; }
 
 default() {
-    local d="$HOME/Pictures/Wallpapers/wallhaven-yq2z7x_3840x2160.png"
-    # fresh installs: the bundled Hotaru set (firefly-meadow first), else the first image found
-    [[ -f $d ]] || d="$WALLDIR/Hotaru/firefly-meadow.jpg"
+    # Hotaru's default wallpaper (shipped with the dotfiles): fireflies under star trails
+    local d="$WALLDIR/Hotaru/star-trails-valley.jpg"
+    [[ -f $d ]] || d="$HOME/Pictures/Wallpapers/Hotaru/star-trails-valley.jpg"
     [[ -f $d ]] || d="$(list | head -1)"
     printf '%s\n' "$d"
 }

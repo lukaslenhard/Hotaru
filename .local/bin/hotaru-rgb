@@ -1,39 +1,66 @@
 #!/usr/bin/env python3
 """
-hotaru-rgb: RGB lighting (OpenRGB) in the Hotaru colours.
+hotaru-rgb: RGB lighting (OpenRGB) in the Hotaru colours, with animations and presets.
 
-    hotaru-rgb            set the OpenRGB devices to their colours
+    hotaru-rgb            tell the lighting daemon to pick up new settings/colours
+                          (starts it when it isn't running; hotaru-theme calls this after
+                          every colour change, Hotaru Settings after every edit)
+    hotaru-rgb --daemon   the lighting daemon (Hyprland autostart): renders the active
+                          preset on the OpenRGB devices, ~30 frames a second while animated
+    hotaru-rgb --replay   play the active preset's colour-change transition once more
+    hotaru-rgb --stop     stop the daemon (the LEDs keep their last colour)
     hotaru-rgb --print    only print the common colour (rrggbb)
-    hotaru-rgb --list     print the devices OpenRGB finds: "class<TAB>name" per line
+    hotaru-rgb --list     print the devices, one per line:
+                          "class<TAB>LEDs per zone<TAB>smbus|other<TAB>name"
 
-Reads ~/.cache/hotaru/palette.json (written by hotaru-theme, which calls this after
-every colour change); Hyprland's autostart runs it at login, because boards and RAM
-fall back to their own lighting after a reboot.
+The daemon talks to OpenRGB's SDK server (127.0.0.1:6742) and starts `openrgb --server`
+itself when none is running. It puts the devices it lights into Direct mode and sends
+them a frame only when it changed; a static preset sends nothing after the first frame.
+When the colours change (new wallpaper) or another preset is chosen, the new colours
+come in with the preset's transition: a wave that sweeps RAM -> mainboard -> graphics
+card with a bright crest, or a fade.
 
 Settings: "rgb" in ~/.config/hotaru/settings.json (Hotaru Settings > Lighting):
-    enabled     false = leave the lights alone (set them in OpenRGB instead)
-    colour      accent | bright | secondary | tertiary | custom | off
-    custom      "#rrggbb", used with colour = custom
-    vivid       0-100: LEDs wash out pale colours, so move the colour this far towards
-                full saturation at the same hue (100 = fully; a grey goes towards warm white)
-    brightness  0-100, scales the colour (works on every device, also direct-only ones)
-    classes     per device class, as OpenRGB reports it ("dram", "gpu", "motherboard",
-                "monitor", "keyboard", ...): "enabled" (false = left as it is) and its
-                own "colour" (or "same" = the common one), "custom", "vivid".
-                Without settings RAM and graphics cards use the tertiary colour.
-
-If the OpenRGB app/server is running, openrgb talks to it instead of touching the
-hardware a second time.
+    enabled     false = leave the lights alone (the daemon idles; set them in OpenRGB)
+    brightness  0-100, scales everything (works on every device, also direct-only ones)
+    disabled    device classes left alone, e.g. ["monitor"]
+    smbus       devices on the mainboard's SMBus (RAM, many graphics cards):
+                  "still"   one steady colour, written once per change (the default)
+                  "animate" effects and transitions like every other device
+                  "off"     never written to
+                The SMBus also carries the RAM's SPD chip (its timings) and the
+                sensors, without locking between programs: every write there is a small
+                risk, so animations (~30 writes a second) are opt-in.
+    preset      name of the active preset
+    presets     name -> preset:
+        colour      accent | bright | secondary | tertiary | custom | off
+        custom      "#rrggbb", used with colour = custom
+        vivid       0-100: LEDs wash out pale colours, so move the colour this far towards
+                    full saturation at the same hue (100 = fully; a grey goes towards warm white)
+        classes     per device class, as OpenRGB reports it ("dram", "gpu", "motherboard",
+                    ...): its own "colour" (or "same" = the preset's), "custom", "vivid".
+                    Without settings RAM and graphics cards use the tertiary colour.
+        effect      {"type": static | breathing | flow | wave | cycle | fireflies | rainbow,
+                     "speed": 1-100, "intensity": 0-100,
+                     "palette": "hotaru" | "custom", "colours": ["#rrggbb" x3]}
+                    wave/cycle use the palette (accent, tertiary, bright accent) or the
+                    three custom colours; the others light each device in its own colour.
+        transition  {"type": none | fade | wave, "duration": seconds}
+Older settings (colour/custom/vivid/classes at the top) become the "Hotaru" preset.
 """
 import colorsys
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
+import signal
+import socket
+import struct
 import subprocess
 import sys
-from contextlib import contextmanager
+import time
 from pathlib import Path
 
 HOME = Path.home()
@@ -41,20 +68,75 @@ CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
 PALETTE = CACHE / "hotaru" / "palette.json"
 SETTINGS = HOME / ".config" / "hotaru" / "settings.json"
 RUN = Path(os.environ.get("XDG_RUNTIME_DIR") or CACHE / "hotaru")
-LOCK, QUEUE = RUN / "hotaru-rgb.lock", RUN / "hotaru-rgb.queue"
-LOG = CACHE / "hotaru" / "rgb.log"   # what openrgb said on the last run
+LOCK, PIDFILE = RUN / "hotaru-rgb.lock", RUN / "hotaru-rgb.pid"
+STATUS = RUN / "hotaru-rgb.status"
+IDENTIFY = RUN / "hotaru-rgb.identify"   # {"device", "zone", "until" (unix time)}   # what the daemon is doing (Settings shows it)
+LOG = CACHE / "hotaru" / "rgb.log"
 WARM_WHITE = "ffb46b"
+HOST, PORT = "127.0.0.1", 6742
+FPS = 30
+# animated SMBus devices (RAM, graphics cards) get fewer frames: their I2C controllers are
+# slow and stutter or glitch at 30 a second; small colour steps are skipped there too
+SMBUS_FPS = 10
+SMBUS_MIN_STEP = 6   # of 255, on any channel
 
-DEFAULTS = {"enabled": True, "colour": "accent", "custom": "#ffb46b", "vivid": 50,
-            "brightness": 100, "classes": {}}
 # colour choice -> palette role (hotaru-theme's names)
 ROLES = {"accent": "ember", "bright": "gold", "secondary": "sand", "tertiary": "rose"}
 CHOICES = [("accent", "Accent"), ("bright", "Bright accent"), ("secondary", "Secondary"),
            ("tertiary", "Tertiary"), ("custom", "Custom colour"), ("off", "Off (LEDs dark)")]
-SAME = "same"   # a class colour: the common one
+SAME = "same"   # a class colour: the preset's one
+
+EFFECTS = [("static", "Static"), ("breathing", "Breathing"), ("flow", "Flow"),
+           ("wave", "Colour wave"), ("cycle", "Colour cycle"), ("fireflies", "Fireflies"),
+           ("rainbow", "Rainbow")]
+EFFECT_NOTES = {"static": "One steady colour per device",
+                "breathing": "Slowly brightens and dims",
+                "flow": "Ripples of light run through the devices",
+                "wave": "A band of colours travels across all devices",
+                "cycle": "All devices fade through the colours together",
+                "fireflies": "LEDs glow up one by one and fade out again",
+                "rainbow": "The whole hue circle, moving"}
+# what "intensity" means per effect (None: not used)
+INTENSITY = {"breathing": "Depth", "flow": "Depth", "fireflies": "Amount",
+             "wave": "Width", "rainbow": "Width"}
+GRADIENT_EFFECTS = ("wave", "cycle")   # these use the effect colours, not the device colours
+TRANSITIONS = [("none", "Instant"), ("fade", "Fade"), ("wave", "Wave")]
+# which way waves, ripples and colour changes travel (startup too)
+DIRECTIONS = [("down", "RAM → mainboard → graphics card"), ("up", "Graphics card → mainboard → RAM"),
+              ("out", "From the middle outwards"), ("in", "From the outside in")]
+# what hangs on an addressable header (OpenRGB can't tell): drawn that way in the preview
+KINDS = [("fan", "Fan"), ("pump", "Pump / AIO"), ("strip", "LED strip"), ("other", "Other")]
+SMBUS = [("still", "Still colour only"), ("animate", "Animate"), ("off", "Leave alone")]
+PALETTE_COLOURS = ["accent", "tertiary", "bright"]   # wave/cycle with palette = hotaru
+
+BUILTIN = "Hotaru"
+DEFAULT_EFFECT = {"type": "flow", "speed": 40, "intensity": 35, "palette": "hotaru",
+                  "colours": ["#ff6a3d", "#b24bf3", "#3dd6ff"]}
+DEFAULT_TRANSITION = {"type": "wave", "duration": 1.6}
+DEFAULT_PRESET = {"colour": "accent", "custom": "#ffb46b", "vivid": 50, "classes": {},
+                  "direction": "down",
+                  "effect": DEFAULT_EFFECT, "transition": DEFAULT_TRANSITION}
+# offered next to "Hotaru" the first time (they can be changed and deleted)
+STARTERS = {
+    "Fireflies": {"effect": {"type": "fireflies", "speed": 45, "intensity": 50},
+                  "transition": {"type": "fade", "duration": 1.2}},
+    "Aurora": {"effect": {"type": "wave", "speed": 30, "intensity": 70},
+               "transition": {"type": "wave", "duration": 2.0}},
+    "Calm": {"effect": {"type": "breathing", "speed": 30, "intensity": 45},
+             "transition": {"type": "fade", "duration": 1.5}},
+    "Static": {"effect": {"type": "static"}, "transition": {"type": "fade", "duration": 0.8}},
+    "Rainbow": {"vivid": 100, "effect": {"type": "rainbow", "speed": 50, "intensity": 60},
+                "transition": {"type": "wave", "duration": 1.6}},
+}
+KEYCAPS = [("de", "German"), ("nordic", "Nordic"), ("us", "US")]
+DEFAULTS = {"enabled": True, "brightness": 100, "disabled": [], "smbus": "still",
+            "preset": BUILTIN, "zones": {}, "keycaps": {}}
 
 # device classes: OpenRGB's device type, lower case
 CLASS_DEFAULTS = {"dram": {"colour": "tertiary"}, "gpu": {"colour": "tertiary"}}
+TYPES = ["motherboard", "dram", "gpu", "cooler", "ledstrip", "keyboard", "mouse", "mousemat",
+         "headset", "headsetstand", "gamepad", "light", "speaker", "virtual", "storage", "case",
+         "microphone", "accessory", "keypad", "laptop", "monitor"]   # OpenRGB's type numbers
 CLASS_LABELS = {"dram": "RAM", "gpu": "Graphics card", "motherboard": "Mainboard",
                 "monitor": "Monitor", "cooler": "Coolers", "ledstrip": "LED strips",
                 "keyboard": "Keyboard", "keypad": "Keypad", "mouse": "Mouse",
@@ -63,6 +145,10 @@ CLASS_LABELS = {"dram": "RAM", "gpu": "Graphics card", "motherboard": "Mainboard
                 "storage": "Storage", "case": "Case", "microphone": "Microphone",
                 "accessory": "Accessories", "laptop": "Laptop", "virtual": "Virtual devices",
                 "unknown": "Other devices"}
+# where a transition wave passes first: top of the case to the bottom, then the desk
+CLASS_ORDER = ["dram", "cooler", "motherboard", "ledstrip", "case", "gpu", "storage", "light",
+               "monitor", "keyboard", "keypad", "mouse", "mousemat", "headset", "headsetstand",
+               "speaker", "microphone", "gamepad", "laptop", "accessory", "virtual", "unknown"]
 
 
 def class_key(device_type):
@@ -78,9 +164,9 @@ def hex6(v, default):
     return v if re.fullmatch(r"[0-9a-f]{6}", v) else default.lstrip("#")
 
 
-def percent(v, default):
+def percent(v, default, lo=0):
     try:
-        return max(0, min(100, int(v)))
+        return max(lo, min(100, int(v)))
     except (TypeError, ValueError):
         return default
 
@@ -88,10 +174,11 @@ def percent(v, default):
 def vivid_amount(v):
     """0..1 from the setting; true/false from older settings mean the default / none."""
     if v is True:
-        v = DEFAULTS["vivid"]
-    return percent(v, DEFAULTS["vivid"]) / 100
+        v = DEFAULT_PRESET["vivid"]
+    return percent(v, DEFAULT_PRESET["vivid"]) / 100
 
 
+# ── settings ─────────────────────────────────────────────────────────────
 def clean(own, base, allow_same=False):
     """Valid colour/custom/vivid from a (hand-editable) settings block."""
     out = {}
@@ -100,15 +187,71 @@ def clean(own, base, allow_same=False):
         ok = own["colour"] in names or (allow_same and own["colour"] == SAME)
         out["colour"] = own["colour"] if ok else base["colour"]
     if "custom" in own:
-        out["custom"] = hex6(own["custom"], base["custom"])
+        out["custom"] = "#" + hex6(own["custom"], base["custom"])
     if "vivid" in own:
         out["vivid"] = round(vivid_amount(own["vivid"]) * 100)
     return out
 
 
+def clean_effect(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    e = dict(DEFAULT_EFFECT)
+    if raw.get("type") in dict(EFFECTS):
+        e["type"] = raw["type"]
+    e["speed"] = percent(raw.get("speed", e["speed"]), e["speed"], lo=1)
+    e["intensity"] = percent(raw.get("intensity", e["intensity"]), e["intensity"])
+    e["palette"] = "custom" if raw.get("palette") == "custom" else "hotaru"
+    cols = raw.get("colours") if isinstance(raw.get("colours"), list) else []
+    cols = cols[:3] + DEFAULT_EFFECT["colours"][len(cols):]
+    e["colours"] = ["#" + hex6(c, d) for c, d in zip(cols, DEFAULT_EFFECT["colours"])]
+    return e
+
+
+def clean_transition(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    t = dict(DEFAULT_TRANSITION)
+    if raw.get("type") in dict(TRANSITIONS):
+        t["type"] = raw["type"]
+    try:
+        t["duration"] = round(max(0.2, min(6.0, float(raw.get("duration", t["duration"])))), 1)
+    except (TypeError, ValueError):
+        pass
+    return t
+
+
+def clean_preset(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    p = {k: v for k, v in DEFAULT_PRESET.items()
+         if k not in ("effect", "transition", "classes", "direction", "keys")}
+    p.update(clean(raw, p))
+    p["classes"] = {}
+    classes = raw.get("classes")
+    for k, o in (classes.items() if isinstance(classes, dict) else ()):
+        if isinstance(o, dict):
+            c = clean(o, p, allow_same=True)
+            if c:
+                p["classes"][class_key(k)] = c
+    p["direction"] = raw.get("direction") if raw.get("direction") in dict(DIRECTIONS) else "down"
+    # single keys with their own colour: {"<device name>#<LED>": "#rrggbb"}
+    keys = raw.get("keys")
+    p["keys"] = {k: v.lower() for k, v in (keys.items() if isinstance(keys, dict) else ())
+                 if isinstance(k, str) and "#" in k and isinstance(v, str)
+                 and re.fullmatch(r"#[0-9a-fA-F]{6}", v)}
+    p["effect"] = clean_effect(raw.get("effect"))
+    p["transition"] = clean_transition(raw.get("transition"))
+    return p
+
+
+def starter(name):
+    s = STARTERS[name]
+    return clean_preset({**DEFAULT_PRESET, **s, "effect": {**DEFAULT_EFFECT, **s.get("effect", {})},
+                         "transition": {**DEFAULT_TRANSITION, **s.get("transition", {})}})
+
+
 def config(settings=None):
-    """The "rgb" settings with defaults filled in and bad values replaced: a broken
-    hand edit must not stop Hotaru Settings (which shows this page) from opening."""
+    """The "rgb" settings, complete and valid (a broken hand edit must not stop Hotaru
+    Settings from opening): enabled, brightness, disabled, preset, presets, plus the
+    active preset's fields (colour, custom, vivid, classes, effect, transition)."""
     if settings is None:
         try:
             settings = json.loads(SETTINGS.read_text())
@@ -116,36 +259,84 @@ def config(settings=None):
             settings = {}
     raw = settings.get("rgb") if isinstance(settings, dict) else None
     raw = raw if isinstance(raw, dict) else {}
-    cfg = dict(DEFAULTS, custom=hex6(DEFAULTS["custom"], "ffb46b"))
-    cfg.update(clean(raw, cfg))
+    cfg = dict(DEFAULTS)
     cfg["enabled"] = bool(raw.get("enabled", True))
     cfg["brightness"] = percent(raw.get("brightness", 100), 100)
-    classes = raw.get("classes")
-    cfg["classes"] = {}
-    for k, o in (classes.items() if isinstance(classes, dict) else ()):
-        if isinstance(o, dict):
-            c = clean(o, cfg, allow_same=True)
-            if "enabled" in o:
-                c["enabled"] = bool(o["enabled"])
-            cfg["classes"][class_key(k)] = c
+    cfg["smbus"] = raw.get("smbus") if raw.get("smbus") in dict(SMBUS) else DEFAULTS["smbus"]
+    cfg["zones"] = clean_zones(raw.get("zones"))
+    # printed keycaps per keyboard (labels in Settings only): {"<device name>": "de"}
+    caps = raw.get("keycaps")
+    cfg["keycaps"] = {str(k): v for k, v in (caps.items() if isinstance(caps, dict) else ())
+                      if v in dict(KEYCAPS)}
+    presets = raw.get("presets")
+    if isinstance(presets, dict) and presets:
+        cfg["presets"] = {str(n): clean_preset(p) for n, p in presets.items() if str(n).strip()}
+        disabled = raw.get("disabled") if isinstance(raw.get("disabled"), list) else []
+        cfg["disabled"] = sorted({class_key(c) for c in disabled})
+    else:   # older settings: they become the Hotaru preset, with its animations
+        legacy = {k: raw[k] for k in ("colour", "custom", "vivid", "classes") if k in raw}
+        cfg["presets"] = {BUILTIN: clean_preset({**DEFAULT_PRESET, **legacy})}
+        cfg["presets"].update({n: starter(n) for n in STARTERS})
+        classes = raw.get("classes") if isinstance(raw.get("classes"), dict) else {}
+        cfg["disabled"] = sorted(class_key(k) for k, o in classes.items()
+                                 if isinstance(o, dict) and o.get("enabled") is False)
+    if BUILTIN not in cfg["presets"]:
+        cfg["presets"] = {BUILTIN: clean_preset(DEFAULT_PRESET), **cfg["presets"]}
+    cfg["preset"] = raw.get("preset") if raw.get("preset") in cfg["presets"] else BUILTIN
+    cfg.update(cfg["presets"][cfg["preset"]])
     return cfg
 
 
+def zone_key(device_name, zone):
+    return f"{device_name}#{zone}"
+
+
+def clean_zones(raw):
+    """{"<device name>#<zone>": {"kind", "count" (chained fans), "leds", "name"}}"""
+    out = {}
+    for k, z in (raw.items() if isinstance(raw, dict) else ()):
+        if not isinstance(z, dict) or "#" not in str(k):
+            continue
+        c = {"kind": z.get("kind") if z.get("kind") in dict(KINDS) else "other"}
+        try:
+            c["count"] = max(1, min(8, int(z.get("count", 1))))
+        except (TypeError, ValueError):
+            c["count"] = 1
+        try:
+            if z.get("leds") is not None:
+                c["leds"] = max(1, min(240, int(z["leds"])))
+        except (TypeError, ValueError):
+            pass
+        if str(z.get("name", "")).strip():
+            c["name"] = str(z["name"]).strip()[:40]
+        out[str(k)] = c
+    return out
+
+
+def stored(cfg):
+    """What goes into settings.json for a config() result."""
+    return {k: cfg[k] for k in ("enabled", "brightness", "disabled", "smbus", "zones", "keycaps",
+                                "preset", "presets")}
+
+
 def class_config(cfg, cls):
-    """The settings for one device class: common < class default < its own settings."""
-    c = {**cfg, "enabled": True, **CLASS_DEFAULTS.get(cls, {}), **cfg["classes"].get(cls, {})}
+    """The settings for one device class: preset < class default < its own settings."""
+    c = {**cfg, **CLASS_DEFAULTS.get(cls, {}), **cfg["classes"].get(cls, {})}
     if c["colour"] == SAME:
         c["colour"] = cfg["colour"]
+    c["enabled"] = cls not in cfg.get("disabled", ())
     return c
 
 
 def palette():
     try:
-        return json.loads(PALETTE.read_text())
+        pal = json.loads(PALETTE.read_text())
     except (OSError, ValueError):
         return None
+    return pal if isinstance(pal, dict) else None
 
 
+# ── colours ──────────────────────────────────────────────────────────────
 def vivid(hexc, t):
     """Move the colour a fraction t of the way towards its fully vivid LED version:
     same hue, saturation >= 0.9, lightness 0.5 (a grey/black goes towards warm white)."""
@@ -159,111 +350,721 @@ def vivid(hexc, t):
     return "".join(f"{round(c * 255):02x}" for c in mixed)
 
 
-def target_colour(cfg, pal):
-    """The rrggbb the LEDs get, or None without a palette."""
+def base_colour(cfg, pal):
+    """The rrggbb of a colour choice before brightness, or None without a palette."""
     if cfg["colour"] == "off":
         return "000000"
     if cfg["colour"] == "custom":
-        base = hex6(cfg["custom"], DEFAULTS["custom"])
+        base = hex6(cfg["custom"], DEFAULT_PRESET["custom"])
     elif pal:
-        base = pal[ROLES.get(cfg["colour"], "ember")]
+        base = hex6(pal.get(ROLES.get(cfg["colour"], "ember"), ""), WARM_WHITE)
     else:
         return None
-    base = vivid(base, vivid_amount(cfg["vivid"]))
+    return vivid(base, vivid_amount(cfg["vivid"]))
+
+
+def target_colour(cfg, pal):
+    """The rrggbb the LEDs get for a static colour, or None without a palette."""
+    base = base_colour(cfg, pal)
+    if base is None:
+        return None
     k = percent(cfg["brightness"], 100) / 100
     return "".join(f"{round(int(base[i:i + 2], 16) * k):02x}" for i in (0, 2, 4))
 
 
-@contextmanager
-def locked(queue=False):
-    """One at a time: two OpenRGB processes on the same SMBus can garble each other.
-    queue=True: if a run is already waiting, yield False instead of waiting too (that
-    run reads the settings once it gets the lock, so it applies the newest ones)."""
-    RUN.mkdir(parents=True, exist_ok=True)
-    with open(QUEUE, "a") as q, open(LOCK, "a") as lock:
-        if queue:
-            try:
-                fcntl.flock(q, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                yield False
-                return
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if queue:
-            fcntl.flock(q, fcntl.LOCK_UN)   # the next run may queue behind this one
-        yield True
+def to_rgb(hexc):
+    return tuple(int(hexc[i:i + 2], 16) / 255 for i in (0, 2, 4))
 
 
-def openrgb(*args, capture=False):
-    r = subprocess.run(["openrgb", *args], capture_output=True, text=True, timeout=60)
-    if capture:
-        if r.returncode != 0:
-            raise RuntimeError(f"openrgb exited {r.returncode}: {r.stderr.strip()[-200:]}")
-        return r.stdout
-    # failures would go unseen (callers run this in the background): keep them
-    LOG.parent.mkdir(parents=True, exist_ok=True)
-    LOG.write_text(f"openrgb {' '.join(args)}\nexit {r.returncode}\n{r.stdout}{r.stderr}")
-    return r.returncode
+def effect_colours(cfg, pal):
+    """The colours a wave/cycle runs through (0..1 tuples)."""
+    e = cfg["effect"]
+    if e["palette"] == "custom":
+        hexes = [hex6(c, "ffffff") for c in e["colours"]]
+        return [to_rgb(vivid(h, vivid_amount(cfg["vivid"]))) for h in hexes]
+    return [to_rgb(base_colour({**cfg, "colour": k}, pal) or WARM_WHITE) for k in PALETTE_COLOURS]
 
 
-def list_devices():
-    """Devices in OpenRGB's order (the index is what --device takes), as dicts:
-    name, cls (class_key of its type), modes (lower case), active (the [bracketed] mode)."""
-    out = openrgb("--list-detailed", capture=True)
-    devices = []
-    for ln in out.splitlines():
-        num, sep, name = ln.partition(": ")
-        if sep and num.isdigit():
-            devices.append({"name": name.strip(), "cls": "unknown", "modes": set(), "active": None})
-        elif devices and ln.strip().startswith("Type:"):
-            devices[-1]["cls"] = class_key(ln.split(":", 1)[1].strip())
-        elif devices and ln.strip().startswith("Modes:"):
-            for tok in re.findall(r"\[?'[^']*'\]?|\S+", ln.split(":", 1)[1]):
-                mode = tok.strip("[]'").lower()
-                devices[-1]["modes"].add(mode)
-                if tok.startswith("["):
-                    devices[-1]["active"] = mode
-    return devices
+# ── rendering (shared with the preview in Hotaru Settings) ───────────────
+def smooth(x):
+    x = 0.0 if x < 0 else 1.0 if x > 1 else x
+    return x * x * (3 - 2 * x)
 
 
-def mode_for(modes, active):
-    """A device keeps playing its own effect (RAM: rainbow) until the mode changes.
-    One already on Static or Direct stays there; any other goes to Static where it
-    has one (held by the device itself), else Direct."""
-    if active in ("static", "direct"):
-        return active
-    for m in ("static", "direct"):
-        if m in modes:
-            return m
+def lerp(a, b, t):
+    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+
+
+def scale(c, k):
+    return (c[0] * k, c[1] * k, c[2] * k)
+
+
+def gradient(cols, u):
+    """Cyclic gradient through cols at u (any number, wraps at 1)."""
+    n = len(cols)
+    p = (u % 1.0) * n
+    i = int(p) % n
+    return lerp(cols[i], cols[(i + 1) % n], smooth(p - int(p)))
+
+
+def rand(*k):
+    """A steady pseudo-random number 0..1 for the given numbers."""
+    v = math.sin(sum(x * m for x, m in zip(k, (12.9898, 78.233, 37.719))) + 0.5) * 43758.5453
+    return v - math.floor(v)
+
+
+def layout(devices, disabled=(), smbus="still", direction="down"):
+    """devices: [(class, [LEDs per zone], on SMBus), ...] in OpenRGB's order. Returns one
+    entry per device: {"index", "cls", "x": [position 0..1 per LED], "still"} for the
+    classes not disabled (SMBus devices: see "smbus"; "still" ones get steady colours).
+    The classes line up along CLASS_ORDER; devices of one class (two RAM sticks) and the
+    zones of one device (fan headers) run side by side, LED 0 first."""
+    used = [(i, d[0], d[1]) for i, d in enumerate(devices)
+            if d[0] not in disabled and sum(d[1]) > 0 and not (smbus == "off" and bus(d))]
+    order = sorted({cls for _, cls, _ in used},
+                   key=lambda c: CLASS_ORDER.index(c) if c in CLASS_ORDER else len(CLASS_ORDER))
+    out = []
+    for i, cls, zones in used:
+        slot = order.index(cls)
+        xs = []
+        for n in zones:
+            xs += [(slot + (k + 0.5) / n) / len(order) for k in range(n)]
+        if direction == "up":
+            xs = [1 - x for x in xs]
+        elif direction == "out":
+            xs = [abs(x - 0.5) * 2 for x in xs]
+        elif direction == "in":
+            xs = [1 - abs(x - 0.5) * 2 for x in xs]
+        out.append({"index": i, "cls": cls, "x": xs, "name": devices[i][3] if len(devices[i]) > 3 else "",
+                    "still": smbus == "still" and bus(devices[i])})
+    return out
+
+
+def bus(device):
+    """Whether a (class, zones, on SMBus) device is on the SMBus."""
+    return len(device) > 2 and bool(device[2])
+
+
+class Scene:
+    """One preset with one palette on one layout: render(t) gives the colour of every
+    LED (0..1 tuples, before brightness) t seconds into the animation."""
+
+    def __init__(self, cfg, pal, lay, dark=False):
+        self.lay = lay
+        self.effect = cfg["effect"]
+        self.kind = "static" if dark else self.effect["type"]
+        self.base = {}
+        for d in lay:
+            c = class_config(cfg, d["cls"])
+            self.base[d["cls"]] = (0.0, 0.0, 0.0) if dark else to_rgb(base_colour(c, pal) or WARM_WHITE)
+        self.cols = effect_colours(cfg, pal)
+        self.off = {cls for cls in self.base if class_config(cfg, cls)["colour"] == "off"}
+        self.keys = {}   # (layout row, LED) -> colour of a key set on its own
+        for row, d in enumerate(lay):
+            for led in range(len(d["x"])):
+                v = None if dark else cfg.get("keys", {}).get(f"{d.get('name', '')}#{led}")
+                if v:
+                    self.keys[(row, led)] = to_rgb(v[1:])
+        self.rate = 0.03 * 2 ** (self.effect["speed"] / 16)   # cycles a second: 0.03 .. 2.3
+        self.amount = self.effect["intensity"] / 100
+
+    @property
+    def animated(self):
+        return self.kind != "static"
+
+    def key(self):
+        """Changes whenever what render() gives changes (transitions compare these)."""
+        return (self.kind, tuple(sorted(self.base.items())), tuple(self.cols),
+                self.rate, self.amount, tuple(sorted(self.off)), tuple(sorted(self.keys.items())))
+
+    def led(self, cls, x, k, t):
+        base = self.base[cls]
+        kind = self.kind
+        if kind == "static":
+            return base
+        if kind == "breathing":
+            wave = 0.5 + 0.5 * math.cos(2 * math.pi * self.rate * t)
+            return scale(base, 1 - self.amount * 0.92 * (1 - wave))
+        if kind == "flow":
+            wave = 0.5 + 0.5 * math.sin(2 * math.pi * (x * 1.5 - self.rate * 1.5 * t))
+            return scale(base, 1 - self.amount * 0.9 * wave)
+        if kind == "fireflies":
+            period = (2.2 + 3.0 * rand(k, 1)) / (self.rate * 9)
+            pos = t / period + rand(k, 2)
+            cycle, u = math.floor(pos), pos - math.floor(pos)
+            lit = rand(k, cycle, 3) < 0.2 + 0.75 * self.amount
+            glow = math.sin(math.pi * u / 0.45) ** 2 if lit and u < 0.45 else 0.0
+            return scale(base, 0.1 + 0.9 * glow)
+        if cls in self.off:
+            return (0.0, 0.0, 0.0)
+        width = 0.35 + 1.65 * self.amount        # wave/rainbow: x per colour round
+        if kind == "wave":
+            return gradient(self.cols, x / width - self.rate * t)
+        if kind == "cycle":
+            return gradient(self.cols, self.rate * 0.6 * t)
+        if kind == "rainbow":
+            return colorsys.hsv_to_rgb((x / width - self.rate * t) % 1.0, 1.0, 1.0)
+        return base
+
+    def render(self, t):
+        out, k = [], 0
+        for r, d in enumerate(self.lay):
+            row = []
+            for j, x in enumerate(d["x"]):
+                own = self.keys.get((r, j))
+                row.append(own if own else self.base[d["cls"]] if d["still"] else self.led(d["cls"], x, k, t))
+                k += 1
+            out.append(row)
+        return out
+
+
+class Frozen:
+    """What a transition showed at one moment, as a scene to transition from."""
+
+    def __init__(self, trans, now, t):
+        self.lay = trans.new.lay
+        self.frame = trans.render(now, t)
+
+    def render(self, _t):
+        return self.frame
+
+
+class Transition:
+    """From one scene to another: a fade, or a wave sweeping along the layout with a
+    bright crest at its front. Both scenes keep animating meanwhile."""
+    SOFT = 0.22
+
+    def __init__(self, old, new, kind, duration, start):
+        self.old, self.new, self.kind = old, new, kind
+        self.duration, self.start = max(0.05, duration), start
+
+    def done(self, now):
+        return self.kind == "none" or now - self.start >= self.duration
+
+    def render(self, now, t):
+        new = self.new.render(t)
+        if self.done(now):
+            return new
+        old = self.old.render(t)
+        p = (now - self.start) / self.duration
+        out = []
+        for d, ro, rn in zip(self.new.lay, old, new):
+            front = -self.SOFT + p * (1 + 2 * self.SOFT)
+            if d["still"]:   # straight to the final colour: one write, never dark/old ones
+                out.append(rn)
+                continue
+            row = []
+            for x, co, cn in zip(d["x"], ro, rn):
+                if self.kind == "fade":
+                    row.append(lerp(co, cn, smooth(p)))
+                    continue
+                c = lerp(co, cn, smooth((front - x) / self.SOFT + 0.5))
+                crest = math.exp(-((x - front) / 0.07) ** 2)
+                top = max(cn) or 1.0
+                peak = tuple(min(1.0, v / top * 0.6 + 0.4) for v in cn)
+                row.append(lerp(c, peak, 0.85 * crest))
+            out.append(row)
+        return out
+
+
+def frame_bytes(frame, brightness):
+    """Per device: the LED colours as OpenRGB wants them (r, g, b, 0 per LED)."""
+    k = percent(brightness, 100) * 255 / 100
+    out = []
+    for row in frame:
+        b = bytearray()
+        for c in row:
+            b += bytes([min(255, max(0, round(v * k))) for v in c] + [0])
+        out.append(bytes(b))
+    return out
+
+
+# ── OpenRGB SDK (network protocol, version 3) ────────────────────────────
+PROTO = 3
+REQUEST_CONTROLLER_COUNT, REQUEST_CONTROLLER_DATA = 0, 1
+REQUEST_PROTOCOL_VERSION, SET_CLIENT_NAME, DEVICE_LIST_UPDATED = 40, 50, 100
+UPDATELEDS, UPDATEMODE, RESIZEZONE = 1050, 1101, 1000
+
+
+class Reader:
+    def __init__(self, b):
+        self.b, self.o = b, 0
+
+    def take(self, fmt):
+        v = struct.unpack_from("<" + fmt, self.b, self.o)
+        self.o += struct.calcsize("<" + fmt)
+        return v if len(v) > 1 else v[0]
+
+    def string(self):
+        n = self.take("H")
+        s = self.b[self.o:self.o + n].rstrip(b"\0").decode("utf-8", "replace")
+        self.o += n
+        return s
+
+    def raw(self, n):
+        s = self.b[self.o:self.o + n]
+        self.o += n
+        return s
+
+
+class SDK:
+    def __init__(self, timeout=10):
+        self.s = socket.create_connection((HOST, PORT), timeout=timeout)
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.changed = False   # the server re-detected its devices
+        self.send(0, SET_CLIENT_NAME, b"Hotaru\0")
+        data = self.request(0, REQUEST_PROTOCOL_VERSION, struct.pack("<I", PROTO))
+        self.proto = min(PROTO, struct.unpack("<I", data)[0])
+
+    def close(self):
+        try:
+            self.s.close()
+        except OSError:
+            pass
+
+    def send(self, dev, pid, data=b""):
+        self.s.sendall(b"ORGB" + struct.pack("<III", dev, pid, len(data)) + data)
+
+    def recvn(self, n):
+        buf = bytearray()
+        while len(buf) < n:
+            c = self.s.recv(n - len(buf))
+            if not c:
+                raise ConnectionError("OpenRGB closed the connection")
+            buf += c
+        return bytes(buf)
+
+    def request(self, dev, pid, data=b""):
+        self.send(dev, pid, data)
+        while True:
+            head = self.recvn(16)
+            if head[:4] != b"ORGB":
+                raise ConnectionError("OpenRGB sent garbage")
+            _, got, size = struct.unpack("<III", head[4:])
+            payload = self.recvn(size)
+            if got == DEVICE_LIST_UPDATED:
+                self.changed = True
+            if got == pid:
+                return payload
+
+    def count(self):
+        return struct.unpack("<I", self.request(0, REQUEST_CONTROLLER_COUNT))[0]
+
+    def controller(self, i):
+        data = self.request(i, REQUEST_CONTROLLER_DATA, struct.pack("<I", self.proto))
+        return parse_controller(data, self.proto)
+
+    def controllers(self):
+        return [self.controller(i) for i in range(self.count())]
+
+    def set_mode(self, i, mode_index, mode):
+        body = struct.pack("<i", mode_index) + pack_mode(mode, self.proto)
+        self.send(i, UPDATEMODE, struct.pack("<I", len(body) + 4) + body)
+
+    def resize_zone(self, i, zone, size):
+        self.send(i, RESIZEZONE, struct.pack("<ii", zone, size))
+
+    def set_leds(self, i, colours):
+        body = struct.pack("<H", len(colours) // 4) + colours
+        self.send(i, UPDATELEDS, struct.pack("<I", len(body) + 4) + body)
+
+
+def parse_mode(r, proto):
+    m = {"name": r.string(), "value": r.take("i"), "flags": r.take("I")}
+    m["speed_min"], m["speed_max"] = r.take("II")
+    if proto >= 3:
+        m["bright_min"], m["bright_max"] = r.take("II")
+    m["colors_min"], m["colors_max"] = r.take("II")
+    m["speed"] = r.take("I")
+    if proto >= 3:
+        m["brightness"] = r.take("I")
+    m["direction"], m["color_mode"] = r.take("II")
+    n = r.take("H")
+    m["colors"] = [r.take("I") for _ in range(n)]
+    return m
+
+
+def pack_mode(m, proto):
+    name = m["name"].encode() + b"\0"
+    b = struct.pack("<H", len(name)) + name
+    b += struct.pack("<iIII", m["value"], m["flags"], m["speed_min"], m["speed_max"])
+    if proto >= 3:
+        b += struct.pack("<II", m["bright_min"], m["bright_max"])
+    b += struct.pack("<III", m["colors_min"], m["colors_max"], m["speed"])
+    if proto >= 3:
+        b += struct.pack("<I", m["brightness"])
+    b += struct.pack("<IIH", m["direction"], m["color_mode"], len(m["colors"]))
+    return b + b"".join(struct.pack("<I", c) for c in m["colors"])
+
+
+def parse_controller(data, proto):
+    r = Reader(data)
+    r.take("I")
+    t = r.take("i")
+    c = {"cls": TYPES[t] if 0 <= t < len(TYPES) else "unknown", "name": r.string()}
+    if proto >= 1:
+        r.string()   # vendor
+    for _ in range(3):   # description, version, serial
+        r.string()
+    # RAM (and some graphics cards) hang off the mainboard's SMBus: "I2C: /dev/i2c-…"
+    c["smbus"] = r.string().upper().startswith(("I2C", "SMBUS"))
+    nmodes = r.take("H")
+    c["active"] = r.take("i")
+    c["modes"] = [parse_mode(r, proto) for _ in range(nmodes)]
+    c["zones"] = []
+    for _ in range(r.take("H")):
+        zname = r.string()
+        r.take("i")
+        lo, hi, count = r.take("III")
+        size = r.take("H")   # matrix map: height, width, then LED number per cell
+        matrix = None
+        if size >= 8:
+            mh, mw = r.take("II")
+            cells = [r.take("I") for _ in range(mh * mw)] if (size - 8) == mh * mw * 4 else None
+            r.raw(size - 8 - (len(cells) * 4 if cells else 0))
+            matrix = (mh, mw, cells) if cells else None
+        else:
+            r.raw(size)
+        c["zones"].append(count)
+        c.setdefault("zone_info", []).append((zname, lo, hi))
+        c.setdefault("matrix", []).append(matrix)
+    c["led_names"] = []
+    try:   # LED names ("Key: Q"): keyboards show them in Settings
+        for _ in range(r.take("H")):
+            c["led_names"].append(r.string())
+            r.take("I")   # LED value
+    except struct.error:
+        pass
+    return c
+
+
+def direct_mode(dev, still=False):
+    """Direct takes per-LED colours many times a second; a device without it (rare)
+    gets a static per-LED mode instead. A device kept still prefers Static (the device
+    holds that colour itself, as before animations)."""
+    names = [m["name"].lower() for m in dev["modes"]]
+    for want in (("static", "direct") if still else ("direct", "static")):
+        # UPDATELEDS only reaches modes with per-LED colours (color_mode 1)
+        if want in names and (want == "direct" or dev["modes"][names.index(want)]["color_mode"] == 1):
+            return names.index(want)
     return None
 
 
-def apply(cfg, pal):
-    """Two openrgb runs (list, then set): each detects the hardware anew, so a device
-    that drops out in between (flaky RAM SMBus) shifts the numbers; rgb.log shows it."""
-    args = []
-    for i, d in enumerate(list_devices()):
-        c = class_config(cfg, d["cls"])
-        colour = target_colour(c, pal)
-        if not c["enabled"] or colour is None:
-            continue
-        args += ["--device", str(i)]
-        mode = mode_for(d["modes"], d["active"])
-        if mode:
-            args += ["--mode", mode]
-        args += ["--color", colour]
-    if args and openrgb(*args) != 0:
-        print(f"hotaru-rgb: openrgb failed, see {LOG}", file=sys.stderr)
+# ── the daemon ───────────────────────────────────────────────────────────
+def log(msg):
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+
+
+def status(**kw):
+    try:
+        STATUS.write_text(json.dumps(kw))
+    except OSError:
+        pass
+
+
+class Daemon:
+    def __init__(self):
+        self.flags = {"reload": True, "replay": False, "stop": False}
+        self.server = None    # the openrgb --server we started, if any
+        self.cfg = self.pal = None
+        self.scene = self.trans = None
+        self.t0 = time.monotonic()
+        # what still (SMBus) devices were last given, across reconnects: (index, name) -> bytes
+        self.still_sent = {}
+        self.mono_offset = time.monotonic() - time.time()   # identify file holds wall time
+
+    def on_signal(self, sig, _frame):
+        self.flags[{signal.SIGHUP: "reload", signal.SIGUSR1: "replay"}.get(sig, "stop")] = True
+
+    def sleep(self, seconds):
+        """Wait, but wake for a signal (new settings, replay, stop)."""
+        end = time.monotonic() + seconds
+        while not any(self.flags.values()) and time.monotonic() < end:
+            time.sleep(min(0.05, max(0, end - time.monotonic())))
+
+    def nap(self, seconds):
+        """Wait; only stopping cuts it short (a pending reload waits for the connection)."""
+        end = time.monotonic() + seconds
+        while not self.flags["stop"] and time.monotonic() < end:
+            time.sleep(min(0.05, max(0, end - time.monotonic())))
+
+    def resize(self, sdk, devices):
+        zones = config()["zones"]
+        changed = False
+        for i, d in enumerate(devices):
+            for k, (_name, lo, hi) in enumerate(d.get("zone_info", ())):
+                want = zones.get(zone_key(d["name"], k), {}).get("leds")
+                if want and lo != hi and not d["smbus"]:
+                    want = max(lo, min(hi, want))
+                    if want != d["zones"][k]:
+                        log(f"{d['name']} zone {k}: {d['zones'][k]} -> {want} LEDs")
+                        sdk.resize_zone(i, k, want)
+                        changed = True
+        if changed:
+            sdk.count()
+        return changed
+
+    def identify(self, devices, frame, now):
+        """Settings' "Identify": one zone blinks white, the rest of its device stays dark."""
+        try:
+            ident = json.loads(IDENTIFY.read_text())
+        except (OSError, ValueError):
+            return frame
+        if not isinstance(ident, dict) or now > ident.get("until", 0) + self.mono_offset:
+            IDENTIFY.unlink(missing_ok=True)
+            return frame
+        on = (now * 3) % 1 < 0.6
+        for d, row in zip(self.scene.lay, frame):
+            dev = devices[d["index"]]
+            if dev["name"] != ident.get("device") or dev["smbus"]:
+                continue
+            start = sum(dev["zones"][:ident.get("zone", 0)])
+            n = dev["zones"][ident.get("zone", 0)] if ident.get("zone", 0) < len(dev["zones"]) else 0
+            for j in range(len(row)):
+                row[j] = (1.0, 1.0, 1.0) if on and start <= j < start + n else (0.0, 0.0, 0.0)
+        return frame
+
+    def connect(self):
+        try:
+            return SDK()
+        except ConnectionRefusedError:
+            pass   # nobody listens: start a server, unless an OpenRGB is already running
+        if not shutil.which("openrgb"):
+            raise RuntimeError("OpenRGB is not installed (sudo pacman -S openrgb)")
+        if self.server is None or self.server.poll() is not None:
+            # two OpenRGBs would probe the SMBus at the same time: never start a second one
+            if subprocess.run(["pgrep", "-x", "openrgb"], capture_output=True).returncode == 0:
+                raise RuntimeError("OpenRGB is open without its SDK server: start the server "
+                                   "in OpenRGB (SDK Server tab) or close OpenRGB")
+            status(state="starting", text="Starting the OpenRGB server…")
+            log("starting openrgb --server")
+            self.server = subprocess.Popen(["openrgb", "--server"],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                           start_new_session=True)
+        for _ in range(120):   # detection takes a few seconds
+            self.nap(0.5)
+            if self.flags["stop"]:
+                raise RuntimeError("stopped")
+            try:
+                return SDK()
+            except ConnectionRefusedError:
+                if self.server.poll() is not None:
+                    raise RuntimeError(f"openrgb --server exited ({self.server.returncode})")
+        raise RuntimeError("the OpenRGB server did not answer")
+
+    def run(self):
+        RUN.mkdir(parents=True, exist_ok=True)
+        lock = open(LOCK, "a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("hotaru-rgb: the daemon is already running", file=sys.stderr)
+            return 0
+        for s in (signal.SIGHUP, signal.SIGUSR1, signal.SIGTERM, signal.SIGINT):
+            signal.signal(s, self.on_signal)
+        PIDFILE.write_text(str(os.getpid()))
+        self.wait = 2
+        try:
+            while not self.flags["stop"]:
+                try:
+                    self.session()
+                    self.wait = 2
+                except Exception as e:   # log it and try again: never die silently
+                    if self.flags["stop"]:
+                        break
+                    log(f"{type(e).__name__}: {e}")
+                    status(state="error", text=str(e) or type(e).__name__)
+                    self.nap(self.wait)
+                    self.wait = min(self.wait * 2, 60)
+                self.flags["reload"] = True
+        finally:
+            if self.server and self.server.poll() is None:
+                self.server.terminate()
+            for f in (PIDFILE, STATUS):
+                try:
+                    if f != PIDFILE or f.read_text().strip() == str(os.getpid()):
+                        f.unlink()
+                except OSError:
+                    pass
+        return 0
+
+    def load(self, devices, startup):
+        """Read settings + palette and set up the next scene (with its transition)."""
+        cfg, pal = config(), palette()
+        lay = layout([(d["cls"], d["zones"], d["smbus"], d["name"]) for d in devices], cfg["disabled"],
+                     cfg["smbus"], cfg["direction"])
+        new = Scene(cfg, pal, lay)
+        now = time.monotonic()
+        old_cfg, old_pal = self.cfg, self.pal
+        self.cfg, self.pal = cfg, pal
+        tr = cfg["transition"]
+        same_devices = self.scene is not None and \
+            [d["index"] for d in self.scene.lay] == [d["index"] for d in lay]
+        if startup or self.flags["replay"] or not same_devices:
+            # from dark: at login, on "Play", and when devices come or go
+            old = Scene(cfg, pal, lay, dark=True)
+            kind, dur = (tr["type"] if tr["type"] != "none" else "fade"), tr["duration"]
+        else:
+            old = self.scene
+            if self.trans and not self.trans.done(now):   # mid-transition: from what shows now
+                old = Frozen(self.trans, now, now - self.t0)
+            big = old_cfg["preset"] != cfg["preset"] or old_pal != pal
+            kind, dur = (tr["type"], tr["duration"]) if big else ("fade", 0.35)
+            if isinstance(old, Scene) and old.key() == new.key():
+                kind = "none"
+        self.flags["replay"] = False
+        self.scene = new
+        self.trans = Transition(old, new, kind, dur, now)
+
+    def session(self):
+        sdk = self.connect()
+        try:
+            devices = sdk.controllers()
+            if not devices:   # a fresh server may still be detecting
+                self.nap(3)
+                devices = sdk.controllers()
+            if self.resize(sdk, devices):   # LED counts set in Settings (OpenRGB forgets them)
+                devices = sdk.controllers()
+            log(f"connected (protocol {sdk.proto}): " + ", ".join(d["name"] for d in devices))
+            self.wait = 2
+            sent, prepared = {}, {}   # prepared: device -> still (its mode is set)
+            last_write = {}           # device -> when it last got a frame
+            startup = True
+            frames, fps_t = 0, time.monotonic()
+            while not self.flags["stop"]:
+                if self.flags["reload"] or self.flags["replay"]:
+                    self.flags["reload"] = False
+                    zones_before = self.cfg["zones"] if self.cfg else None
+                    self.load(devices, startup)
+                    if zones_before is not None and zones_before != self.cfg["zones"]:
+                        raise ConnectionError("LED counts changed: resizing")   # resize() on reconnect
+                    startup = False
+                    sent.clear()   # a reload sends every device once more, except still ones:
+                    sent.update({i: b for (i, name), b in self.still_sent.items()
+                                 if i < len(devices) and devices[i]["name"] == name})
+                if sdk.changed:
+                    raise ConnectionError("OpenRGB's device list changed")
+                if not self.cfg["enabled"]:
+                    status(state="off", text="Off: the lights are left to OpenRGB")
+                    prepared.clear()
+                    self.still_sent.clear()
+                    for d in devices:   # OpenRGB may change their modes meanwhile
+                        d["active"] = None
+                    self.sleep(1)
+                    continue
+                now = time.monotonic()
+                frame = self.identify(devices, self.trans.render(now, now - self.t0), now)
+                wrote = False
+                for d, b in zip(self.scene.lay, frame_bytes(frame, self.cfg["brightness"])):
+                    i = d["index"]
+                    if sent.get(i) == b:
+                        continue
+                    if devices[i]["smbus"] and not d["still"] and i in sent:
+                        if now - last_write.get(i, 0) < 1 / SMBUS_FPS:
+                            continue
+                        if max(abs(x - y) for x, y in zip(b, sent[i])) < SMBUS_MIN_STEP:
+                            continue
+                    if prepared.get(i) != d["still"]:
+                        m = direct_mode(devices[i], d["still"])
+                        if m is not None and devices[i]["active"] != m:
+                            sdk.set_mode(i, m, devices[i]["modes"][m])
+                            devices[i]["active"] = m
+                        prepared[i] = d["still"]
+                    sdk.set_leds(i, b)
+                    sent[i] = b
+                    last_write[i] = now
+                    if d["still"]:
+                        self.still_sent[(i, devices[i]["name"])] = b
+                    else:
+                        self.still_sent.pop((i, devices[i]["name"]), None)
+                    wrote = True
+                if wrote:   # wait until OpenRGB has taken the frame: no backlog builds up
+                    if sdk.count() != len(devices):
+                        raise ConnectionError("OpenRGB's device list changed")
+                    frames += 1
+                busy = self.scene.animated or not self.trans.done(now) or IDENTIFY.exists()
+                if now - fps_t >= 2 or not busy:
+                    # devices found late (a server that was just started takes connections
+                    # while it is still detecting), or a lost server
+                    if sdk.count() != len(devices):
+                        raise ConnectionError("OpenRGB's device list changed")
+                    fps = frames / max(0.5, now - fps_t)
+                    frames, fps_t = 0, now
+                    lit = len(self.scene.lay)
+                    status(state="running", preset=self.cfg["preset"], devices=lit, fps=round(fps),
+                           text=f"{self.cfg['preset']} · {lit} device{'s' * (lit != 1)}"
+                                + (f" · {round(fps)} fps" if self.scene.animated else " · static"))
+                if busy:
+                    self.sleep(max(0.0, 1 / FPS - (time.monotonic() - now)))
+                else:
+                    self.sleep(2)
+        finally:
+            sdk.close()
+
+
+# ── command line ─────────────────────────────────────────────────────────
+def daemon_pid():
+    try:
+        pid = int(PIDFILE.read_text().strip())
+        if b"hotaru-rgb" in Path(f"/proc/{pid}/cmdline").read_bytes():
+            return pid
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def start_daemon():
+    subprocess.Popen([str(Path(__file__).resolve()), "--daemon"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def keymap(d):
+    """For a keyboard with a key matrix: {"h", "w", "cells", "names"} (cells: LED number
+    per grid cell, -1 for none; names: "Q", "Enter", ...), else None."""
+    for k, m in enumerate(d.get("matrix") or ()):
+        if m and d["cls"] in ("keyboard", "keypad"):
+            first = sum(d["zones"][:k])
+            names = [n.split(":", 1)[-1].strip() for n in d.get("led_names", [])]
+            cells = [first + v if v != 0xFFFFFFFF else -1 for v in m[2]]
+            return {"h": m[0], "w": m[1], "cells": cells, "names": names}
+    return None
+
+
+def list_devices():
+    """[(class, [LEDs per zone], on SMBus, name)]: from the OpenRGB server when one runs, else
+    from openrgb's own (slower) detection."""
+    try:
+        sdk = SDK()
+        try:
+            return [(d["cls"], d["zones"], d["smbus"], d["name"],
+                     [z[0] for z in d.get("zone_info", ())], keymap(d)) for d in sdk.controllers()]
+        finally:
+            sdk.close()
+    except OSError:
+        pass
+    r = subprocess.run(["openrgb", "--list-detailed"], capture_output=True, text=True, timeout=90)
+    if r.returncode != 0:
+        raise RuntimeError(f"openrgb exited {r.returncode}: {r.stderr.strip()[-200:]}")
+    out = []
+    for ln in r.stdout.splitlines():
+        num, sep, name = ln.partition(": ")
+        if sep and num.isdigit():
+            out.append(["unknown", [], False, name.strip()])
+        elif out and ln.strip().startswith("Type:"):
+            out[-1][0] = class_key(ln.split(":", 1)[1].strip())
+        elif out and ln.strip().startswith("LEDs:"):
+            out[-1][1] = [len(re.findall(r"'[^']*'", ln.split(":", 1)[1])) or 1]
+        elif out and ln.strip().startswith("Location:"):
+            out[-1][2] = ln.split(":", 1)[1].strip().upper().startswith(("I2C", "SMBUS"))
+    return [(c, z or [1], b, n, []) for c, z, b, n in out]
 
 
 def main(argv):
-    if not shutil.which("openrgb") and "--print" not in argv:
-        print("hotaru-rgb: OpenRGB is not installed (sudo pacman -S openrgb)", file=sys.stderr)
-        return 0 if "--list" not in argv else 1
     try:
-        if "--list" in argv:
-            with locked():
-                print("\n".join(f"{d['cls']}\t{d['name']}" for d in list_devices()))
-            return 0
+        if "--daemon" in argv:
+            return Daemon().run()
         if "--print" in argv:
             colour = target_colour(config(), palette())
             if colour is None:
@@ -271,18 +1072,27 @@ def main(argv):
                 return 1
             print(colour)
             return 0
-        with locked(queue=True) as mine:
-            if not mine:
-                return 0
-            cfg, pal = config(), palette()   # read under the lock: the newest settings
-            if pal is None:   # custom / off colours still work
-                print("hotaru-rgb: no palette yet (run hotaru-theme apply)", file=sys.stderr)
-            if cfg["enabled"]:
-                apply(cfg, pal)
+        if not shutil.which("openrgb"):
+            print("hotaru-rgb: OpenRGB is not installed (sudo pacman -S openrgb)", file=sys.stderr)
+            return 1 if "--list" in argv else 0
+        if "--list" in argv:
+            for cls, zones, smbus, name, znames, *km in list_devices():
+                print(f"{cls}\t{','.join(map(str, zones))}\t{'smbus' if smbus else 'other'}\t{name}"
+                      f"\t{'|'.join(znames)}\t{json.dumps(km[0]) if km and km[0] else ''}")
+            return 0
+        pid = daemon_pid()
+        if "--stop" in argv:
+            if pid:
+                os.kill(pid, signal.SIGTERM)
+            return 0
+        if pid:
+            os.kill(pid, signal.SIGUSR1 if "--replay" in argv else signal.SIGHUP)
+        elif config()["enabled"]:
+            start_daemon()
     except subprocess.TimeoutExpired:
         print("hotaru-rgb: openrgb timed out", file=sys.stderr)
         return 1
-    except RuntimeError as e:
+    except (RuntimeError, OSError) as e:
         print(f"hotaru-rgb: {e}", file=sys.stderr)
         return 1
     return 0
