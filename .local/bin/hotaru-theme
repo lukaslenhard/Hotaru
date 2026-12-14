@@ -27,6 +27,7 @@ Generated files (do not edit by hand, they are overwritten):
     ~/.cache/hotaru/logo.png              fastfetch logo (from templates/logo.svg)
     ~/.config/gtk-{3,4}.0/colors.css      GTK3 Breeze colours; gtk-4.0/hotaru.css for libadwaita
     VS Code "Hotaru" theme, ~/.cache/wal/colors.json (Zen via Pywalfox), Discord mod themes
+    RGB lighting via OpenRGB (hotaru-rgb, in the background)
     [Colors:*] + [WM] in ~/.config/kdeglobals, ~/.local/share/color-schemes/Hotaru.colors  Qt/KDE apps
 """
 import colorsys
@@ -928,6 +929,12 @@ def apply(pal, reload=True):
         subprocess.run([str(Path.home() / ".local/bin/hotaru-terminal"), "apply"], timeout=20)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"hotaru-theme: terminal colours failed ({e})", file=sys.stderr)
+    # RGB lighting takes a couple of seconds of hardware detection: don't wait for it
+    try:
+        subprocess.Popen([str(Path.home() / ".local/bin/hotaru-rgb")], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        print(f"hotaru-theme: rgb lighting failed ({e})", file=sys.stderr)
     if reload:
         reload_running()
 

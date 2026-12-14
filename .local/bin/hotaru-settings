@@ -62,6 +62,11 @@ def load_script(name, path):
 
 TERM = load_script("hotaru_terminal", BIN / "hotaru-terminal")   # terminal backends
 KEYS = load_script("hotaru_keys", BIN / "hotaru-keys")           # shortcut list + categories
+try:
+    RGB = load_script("hotaru_rgb", BIN / "hotaru-rgb")          # OpenRGB lighting
+except Exception as e:   # missing or broken: only the Lighting page is affected
+    print(f"hotaru-settings: hotaru-rgb not loaded ({e})", file=sys.stderr)
+    RGB = None
 
 
 def add_icon_fallbacks():
@@ -377,6 +382,7 @@ class HotaruWindow(Adw.ApplicationWindow):
         ("updates", "Updates", "software-update-available-symbolic", "page_updates"),
         ("capture", "Screenshots", "camera-photo-symbolic", "page_capture"),
         ("apps", "App themes", "preferences-desktop-apps-symbolic", "page_apps"),
+        ("lighting", "Lighting", "keyboard-brightness-symbolic", "page_lighting"),
         ("terminal", "Terminal", "utilities-terminal-symbolic", "page_terminal"),
         ("shortcuts", "Shortcuts", "input-keyboard-symbolic", "page_shortcuts"),
         ("about", "About", "help-about-symbolic", "page_about"),
@@ -439,6 +445,9 @@ class HotaruWindow(Adw.ApplicationWindow):
             return
         self.stack.set_visible_child_name(row.page)
         self.content_title.set_title(dict((n, t) for n, t, *_ in self.PAGES)[row.page])
+        if row.page == "lighting" and getattr(self, "_rgb_detect", None):
+            detect, self._rgb_detect = self._rgb_detect, None
+            detect()
 
     def rebuild(self, name):
         """Rebuild one page (after a reset) so its widgets show the new values."""
@@ -677,6 +686,8 @@ class HotaruWindow(Adw.ApplicationWindow):
             ("  ·  custom accent" if "accent" in src else ""))
         if not self.settings.get("accent"):
             self._set_color_button(p["ember"])
+        if hasattr(self, "rgb_chip"):   # lighting preview follows the palette
+            self.rgb_sync()
 
     def sync_sensitivity(self):
         wall = self.settings["from_wallpaper"]
@@ -2198,12 +2209,272 @@ class HotaruWindow(Adw.ApplicationWindow):
         if not mods:
             link(r, "Vencord", "https://vencord.dev/download/")
         g.add(r)
+        rgb = Adw.ActionRow(title="RGB lighting", subtitle="Mainboard, RAM, GPU and other OpenRGB "
+                            "devices: on the Lighting page", activatable=True)
+        rgb.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        rgb.connect("activated", lambda *_: self.show_page("lighting"))
+        g.add(rgb)
         g.add(Adw.ActionRow(title="GTK, Qt, terminal, btop, rofi, swaync, lock screen",
                             subtitle="Always themed"))
         steam = Adw.ActionRow(title="Steam", subtitle="Only with the Millennium skin loader; "
                                                      "not set up by Hotaru")
         g.add(steam)
         page.add(g)
+        return page
+
+    # ── lighting (OpenRGB, through hotaru-rgb) ───────────────────────────
+    def rgb_cfg(self):
+        return RGB.config(self.settings)
+
+    def rgb_set(self, key, value):
+        if self._loading:
+            return
+        self.settings.setdefault("rgb", {})[key] = value
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS.write_text(json.dumps(self.settings, indent=2) + "\n")
+        self.rgb_sync()
+        # debounced: the brightness row fires on every step
+        if getattr(self, "_rgb_source", None):
+            GLib.source_remove(self._rgb_source)
+
+        def run():
+            self._rgb_source = None
+            subprocess.Popen([str(BIN / "hotaru-rgb")], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            return False
+        self._rgb_source = GLib.timeout_add(400, run)
+
+    def rgb_class_set(self, cls, key, value):
+        """A device class's own enabled/colour/custom/vivid; None = back to its default."""
+        if self._loading:
+            return
+        classes = {k: dict(v) for k, v in self.rgb_cfg()["classes"].items()}
+        own = classes.setdefault(cls, {})
+        if value is None:
+            own.pop(key, None)
+        else:
+            own[key] = value
+        if not own:
+            classes.pop(cls)
+        self.rgb_set("classes", classes)
+
+    @staticmethod
+    def rgb_chip_widget(get_colour):
+        """A small rounded swatch showing get_colour() (rrggbb)."""
+        import math
+        chip = Gtk.DrawingArea(content_width=34, content_height=22, valign=Gtk.Align.CENTER)
+
+        def draw(_a, cr, w, h):
+            c = get_colour()
+            cr.set_source_rgb(*(int(c[i:i + 2], 16) / 255 for i in (0, 2, 4)))
+            r = 6
+            cr.new_sub_path()
+            cr.arc(w - r, r, r, -math.pi / 2, 0)
+            cr.arc(w - r, h - r, r, 0, math.pi / 2)
+            cr.arc(r, h - r, r, math.pi / 2, math.pi)
+            cr.arc(r, r, r, math.pi, 3 * math.pi / 2)
+            cr.close_path()
+            cr.fill()
+        chip.set_draw_func(draw)
+        return chip
+
+    def rgb_sync(self):
+        """Preview chips + which rows matter for the current choice."""
+        cfg = self.rgb_cfg()
+        pal = read_json(PALETTE, None)
+        self._rgb_colour = RGB.target_colour(cfg, pal) or "000000"
+        self.rgb_chip.queue_draw()
+        self.rgb_chip.set_tooltip_text(f"#{self._rgb_colour}")
+        for cls, d in self.rgb_devs.items():
+            ccfg = RGB.class_config(cfg, cls)
+            d["colour"] = RGB.target_colour(ccfg, pal) or "000000"
+            d["chip"].queue_draw()
+            d["chip"].set_tooltip_text(f"#{d['colour']}")
+            d["custom"].set_sensitive(ccfg["colour"] == "custom")
+            d["vivid"].set_sensitive(ccfg["colour"] != "off")
+            if "vivid" not in (cfg["classes"].get(cls) or {}):   # shows the common value
+                was, self._loading = self._loading, True
+                d["vivid"].set_value(round(RGB.vivid_amount(cfg["vivid"]) * 100))
+                self._loading = was
+        on = bool(cfg["enabled"])
+        for w in self.rgb_rows:
+            w.set_sensitive(on)
+        self.rgb_custom.set_sensitive(on and cfg["colour"] == "custom")
+        lit = cfg["colour"] != "off"
+        self.rgb_vivid.set_sensitive(on and lit)
+        self.rgb_bright.set_sensitive(on and lit)
+
+    def page_lighting(self):
+        page = Adw.PreferencesPage()
+        if RGB is None or not shutil.which("openrgb"):
+            g = Adw.PreferencesGroup(title="RGB lighting")
+            g.add(Adw.ActionRow(title="OpenRGB is not installed", subtitle="Install it with: sudo pacman "
+                                "-S openrgb, then reopen Settings") if RGB else
+                  Adw.ActionRow(title="Lighting is not available",
+                                subtitle="~/.local/bin/hotaru-rgb is missing or broken; "
+                                         "hotaru-update brings it back"))
+            page.add(g)
+            return page
+        cfg = self.rgb_cfg()
+
+        g = Adw.PreferencesGroup(title="RGB lighting")
+        follow = Adw.SwitchRow(title="Follow Hotaru colours")
+        follow.set_active(bool(cfg["enabled"]))
+        follow.connect("notify::active", lambda w, _: self.rgb_set("enabled", w.get_active()))
+        g.add(follow)
+
+        keys = [k for k, _ in RGB.CHOICES]
+        colour = Adw.ComboRow(title="Colour", model=Gtk.StringList.new([lbl for _, lbl in RGB.CHOICES]))
+        colour.set_selected(keys.index(cfg["colour"]) if cfg["colour"] in keys else 0)
+        colour.connect("notify::selected", lambda w, _: self.rgb_set("colour", keys[w.get_selected()]))
+        self.rgb_chip = self.rgb_chip_widget(lambda: self._rgb_colour)
+        colour.add_suffix(self.rgb_chip)
+        g.add(colour)
+
+        self.rgb_custom = Adw.ActionRow(title="Custom colour")
+        btn = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(title="Lighting colour", with_alpha=False),
+                                    valign=Gtk.Align.CENTER)
+        c = Gdk.RGBA()
+        c.parse("#" + str(cfg["custom"]).lstrip("#"))
+        btn.set_rgba(c)
+        btn.connect("notify::rgba", lambda b, _: self.rgb_set("custom", "#%02x%02x%02x" % tuple(
+            round(v * 255) for v in (b.get_rgba().red, b.get_rgba().green, b.get_rgba().blue))))
+        self.rgb_custom.add_suffix(btn)
+        g.add(self.rgb_custom)
+
+        self.rgb_vivid = Adw.SpinRow.new_with_range(0, 100, 10)
+        self.rgb_vivid.set_title("Vividness")
+        self.rgb_vivid.set_value(round(RGB.vivid_amount(cfg["vivid"]) * 100))
+        self.rgb_vivid.connect("notify::value",
+                               lambda w, _: self.rgb_set("vivid", int(round(w.get_value()))))
+        g.add(self.rgb_vivid)
+
+        self.rgb_bright = Adw.SpinRow.new_with_range(0, 100, 5)
+        self.rgb_bright.set_title("Brightness")
+        self.rgb_bright.set_value(float(cfg["brightness"]))
+        self.rgb_bright.connect("notify::value",
+                                lambda w, _: self.rgb_set("brightness", int(round(w.get_value()))))
+        g.add(self.rgb_bright)
+        page.add(g)
+
+        # devices: detected in the background (OpenRGB needs a couple of seconds)
+        gd = Adw.PreferencesGroup(title="Devices")
+        refresh = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER,
+                             tooltip_text="Detect again", css_classes=["flat"])
+        gd.set_header_suffix(refresh)
+        rows = []
+
+        def class_row(cls, names):
+            cfg = self.rgb_cfg()
+            own = cfg["classes"].get(cls) or {}
+            ccfg = RGB.class_config(cfg, cls)
+            counts = {}
+            for n in names:
+                counts[n] = counts.get(n, 0) + 1
+            r = Adw.ExpanderRow(title=RGB.class_label(cls), show_enable_switch=True,
+                                subtitle=GLib.markup_escape_text(", ".join(
+                                    f"{n} ×{k}" if k > 1 else n for n, k in counts.items())))
+            r.set_enable_expansion(ccfg["enabled"])
+            r.connect("notify::enable-expansion", lambda w, _: self.rgb_class_set(
+                cls, "enabled", None if w.get_enable_expansion() else False))
+            d = {"colour": "000000"}
+            d["chip"] = self.rgb_chip_widget(lambda: d["colour"])
+            r.add_suffix(d["chip"])
+
+            opts = [(RGB.SAME, "Same as all devices")] + RGB.CHOICES
+            keys = [key for key, _ in opts]
+            cur = own.get("colour") or RGB.CLASS_DEFAULTS.get(cls, {}).get("colour") or RGB.SAME
+            combo = Adw.ComboRow(title="Colour", model=Gtk.StringList.new([lbl for _, lbl in opts]))
+            combo.set_selected(keys.index(cur) if cur in keys else 0)
+            combo.connect("notify::selected", lambda w, _: self.rgb_class_set(
+                cls, "colour", keys[w.get_selected()]))
+            r.add_row(combo)
+
+            d["custom"] = Adw.ActionRow(title="Custom colour")
+            btn = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(title=f"{RGB.class_label(cls)} colour",
+                                                               with_alpha=False),
+                                        valign=Gtk.Align.CENTER)
+            c = Gdk.RGBA()
+            c.parse("#" + str(ccfg["custom"]).lstrip("#"))
+            btn.set_rgba(c)
+            btn.connect("notify::rgba", lambda b, _: self.rgb_class_set(cls, "custom", "#%02x%02x%02x" % tuple(
+                round(v * 255) for v in (b.get_rgba().red, b.get_rgba().green, b.get_rgba().blue))))
+            d["custom"].add_suffix(btn)
+            r.add_row(d["custom"])
+
+            d["vivid"] = Adw.SpinRow.new_with_range(0, 100, 10)
+            d["vivid"].set_title("Vividness")
+            d["vivid"].set_value(round(RGB.vivid_amount(ccfg["vivid"]) * 100))
+            d["vivid"].connect("notify::value", lambda w, _: self.rgb_class_set(
+                cls, "vivid", int(round(w.get_value()))))
+            r.add_row(d["vivid"])
+            reset = Adw.ActionRow(title="Back to the default", activatable=True)
+            reset.add_suffix(Gtk.Image(icon_name="edit-undo-symbolic"))
+
+            def on_reset(*_):
+                classes = dict(self.rgb_cfg()["classes"])
+                classes.pop(cls, None)
+                self.rgb_set("classes", classes)
+                fill(list(self._rgb_found))
+            reset.connect("activated", on_reset)
+            r.add_row(reset)
+            self.rgb_devs[cls] = d
+            return r
+
+        def fill(names):
+            for r in rows:
+                gd.remove(r)
+            rows.clear()
+            self.rgb_devs = {}
+            self._rgb_found = names if isinstance(names, list) else []
+            if names is None:
+                rows.append(Adw.ActionRow(title="Detecting devices…"))
+            elif names == "failed":
+                rows.append(Adw.ActionRow(title="Detection failed",
+                                          subtitle="Try again with the button above"))
+            elif not names:
+                rows.append(Adw.ActionRow(title="No devices found",
+                                          subtitle="Mainboard and RAM need the i2c-dev module"))
+            else:
+                by_class = {}   # in OpenRGB's order
+                for cls, name in names:
+                    by_class.setdefault(cls, []).append(name)
+                was, self._loading = self._loading, True   # building rows saves nothing
+                for cls, members in by_class.items():
+                    rows.append(class_row(cls, members))
+                self._loading = was
+            for r in rows:
+                gd.add(r)
+            refresh.set_sensitive(names is not None)
+            self.rgb_sync()
+            return False
+
+        def detect(*_):
+            fill(None)
+
+            def work():
+                try:
+                    r = subprocess.run([str(BIN / "hotaru-rgb"), "--list"], capture_output=True,
+                                       text=True, timeout=150)
+                    names = [tuple(ln.split("\t", 1)) for ln in r.stdout.splitlines()
+                             if "\t" in ln] if r.returncode == 0 else "failed"
+                except (OSError, subprocess.SubprocessError):
+                    names = "failed"
+                GLib.idle_add(fill, names)
+            threading.Thread(target=work, daemon=True).start()
+        refresh.connect("clicked", detect)
+        page.add(gd)
+
+        gm = Adw.PreferencesGroup(title="More")
+        gm.add(self.launch_row("Open OpenRGB", "", ["openrgb"]))
+        page.add(gm)
+
+        self.rgb_rows = [colour, self.rgb_custom, self.rgb_vivid, self.rgb_bright, gd]
+        self._rgb_colour = "000000"
+        self.rgb_devs = {}
+        # detection probes SMBus/USB for seconds: only once the page is opened
+        self._rgb_detect = detect
+        fill(None)
         return page
 
     # ── terminal ─────────────────────────────────────────────────────────
@@ -2949,7 +3220,7 @@ class HotaruApp(Adw.Application):
 
 
 if __name__ == "__main__":
-    # hotaru-settings [--page appearance|wallpaper|windows|bar|input|displays|power|terminal|shortcuts|about]
+    # hotaru-settings [--page appearance|wallpaper|windows|bar|input|displays|power|apps|lighting|terminal|shortcuts|about]
     argv = list(sys.argv)
     app = HotaruApp()
     if "--page" in argv:

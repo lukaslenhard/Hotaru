@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""
+hotaru-rgb: RGB lighting (OpenRGB) in the Hotaru colours.
+
+    hotaru-rgb            set the OpenRGB devices to their colours
+    hotaru-rgb --print    only print the common colour (rrggbb)
+    hotaru-rgb --list     print the devices OpenRGB finds: "class<TAB>name" per line
+
+Reads ~/.cache/hotaru/palette.json (written by hotaru-theme, which calls this after
+every colour change); Hyprland's autostart runs it at login, because boards and RAM
+fall back to their own lighting after a reboot.
+
+Settings: "rgb" in ~/.config/hotaru/settings.json (Hotaru Settings > Lighting):
+    enabled     false = leave the lights alone (set them in OpenRGB instead)
+    colour      accent | bright | secondary | tertiary | custom | off
+    custom      "#rrggbb", used with colour = custom
+    vivid       0-100: LEDs wash out pale colours, so move the colour this far towards
+                full saturation at the same hue (100 = fully; a grey goes towards warm white)
+    brightness  0-100, scales the colour (works on every device, also direct-only ones)
+    classes     per device class, as OpenRGB reports it ("dram", "gpu", "motherboard",
+                "monitor", "keyboard", ...): "enabled" (false = left as it is) and its
+                own "colour" (or "same" = the common one), "custom", "vivid".
+                Without settings RAM and graphics cards use the tertiary colour.
+
+If the OpenRGB app/server is running, openrgb talks to it instead of touching the
+hardware a second time.
+"""
+import colorsys
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+HOME = Path.home()
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
+PALETTE = CACHE / "hotaru" / "palette.json"
+SETTINGS = HOME / ".config" / "hotaru" / "settings.json"
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR") or CACHE / "hotaru")
+LOCK, QUEUE = RUN / "hotaru-rgb.lock", RUN / "hotaru-rgb.queue"
+LOG = CACHE / "hotaru" / "rgb.log"   # what openrgb said on the last run
+WARM_WHITE = "ffb46b"
+
+DEFAULTS = {"enabled": True, "colour": "accent", "custom": "#ffb46b", "vivid": 50,
+            "brightness": 100, "classes": {}}
+# colour choice -> palette role (hotaru-theme's names)
+ROLES = {"accent": "ember", "bright": "gold", "secondary": "sand", "tertiary": "rose"}
+CHOICES = [("accent", "Accent"), ("bright", "Bright accent"), ("secondary", "Secondary"),
+           ("tertiary", "Tertiary"), ("custom", "Custom colour"), ("off", "Off (LEDs dark)")]
+SAME = "same"   # a class colour: the common one
+
+# device classes: OpenRGB's device type, lower case
+CLASS_DEFAULTS = {"dram": {"colour": "tertiary"}, "gpu": {"colour": "tertiary"}}
+CLASS_LABELS = {"dram": "RAM", "gpu": "Graphics card", "motherboard": "Mainboard",
+                "monitor": "Monitor", "cooler": "Coolers", "ledstrip": "LED strips",
+                "keyboard": "Keyboard", "keypad": "Keypad", "mouse": "Mouse",
+                "mousemat": "Mousepad", "headset": "Headset", "headsetstand": "Headset stand",
+                "gamepad": "Controller", "light": "Lights", "speaker": "Speakers",
+                "storage": "Storage", "case": "Case", "microphone": "Microphone",
+                "accessory": "Accessories", "laptop": "Laptop", "virtual": "Virtual devices",
+                "unknown": "Other devices"}
+
+
+def class_key(device_type):
+    return re.sub(r"[^a-z]", "", str(device_type).lower()) or "unknown"
+
+
+def class_label(cls):
+    return CLASS_LABELS.get(cls, cls.capitalize())
+
+
+def hex6(v, default):
+    v = str(v).strip().lstrip("#").lower()
+    return v if re.fullmatch(r"[0-9a-f]{6}", v) else default.lstrip("#")
+
+
+def percent(v, default):
+    try:
+        return max(0, min(100, int(v)))
+    except (TypeError, ValueError):
+        return default
+
+
+def vivid_amount(v):
+    """0..1 from the setting; true/false from older settings mean the default / none."""
+    if v is True:
+        v = DEFAULTS["vivid"]
+    return percent(v, DEFAULTS["vivid"]) / 100
+
+
+def clean(own, base, allow_same=False):
+    """Valid colour/custom/vivid from a (hand-editable) settings block."""
+    out = {}
+    names = dict(CHOICES)
+    if "colour" in own:
+        ok = own["colour"] in names or (allow_same and own["colour"] == SAME)
+        out["colour"] = own["colour"] if ok else base["colour"]
+    if "custom" in own:
+        out["custom"] = hex6(own["custom"], base["custom"])
+    if "vivid" in own:
+        out["vivid"] = round(vivid_amount(own["vivid"]) * 100)
+    return out
+
+
+def config(settings=None):
+    """The "rgb" settings with defaults filled in and bad values replaced: a broken
+    hand edit must not stop Hotaru Settings (which shows this page) from opening."""
+    if settings is None:
+        try:
+            settings = json.loads(SETTINGS.read_text())
+        except (OSError, ValueError):
+            settings = {}
+    raw = settings.get("rgb") if isinstance(settings, dict) else None
+    raw = raw if isinstance(raw, dict) else {}
+    cfg = dict(DEFAULTS, custom=hex6(DEFAULTS["custom"], "ffb46b"))
+    cfg.update(clean(raw, cfg))
+    cfg["enabled"] = bool(raw.get("enabled", True))
+    cfg["brightness"] = percent(raw.get("brightness", 100), 100)
+    classes = raw.get("classes")
+    cfg["classes"] = {}
+    for k, o in (classes.items() if isinstance(classes, dict) else ()):
+        if isinstance(o, dict):
+            c = clean(o, cfg, allow_same=True)
+            if "enabled" in o:
+                c["enabled"] = bool(o["enabled"])
+            cfg["classes"][class_key(k)] = c
+    return cfg
+
+
+def class_config(cfg, cls):
+    """The settings for one device class: common < class default < its own settings."""
+    c = {**cfg, "enabled": True, **CLASS_DEFAULTS.get(cls, {}), **cfg["classes"].get(cls, {})}
+    if c["colour"] == SAME:
+        c["colour"] = cfg["colour"]
+    return c
+
+
+def palette():
+    try:
+        return json.loads(PALETTE.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def vivid(hexc, t):
+    """Move the colour a fraction t of the way towards its fully vivid LED version:
+    same hue, saturation >= 0.9, lightness 0.5 (a grey/black goes towards warm white)."""
+    r, g, b = (int(hexc[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    if max(r, g, b) - min(r, g, b) < 0.05:   # grey / black: no hue to show
+        full = tuple(int(WARM_WHITE[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    else:
+        h, l, s = colorsys.rgb_to_hls(r, g, b)
+        full = colorsys.hls_to_rgb(h, 0.5, max(s, 0.9))
+    mixed = (c + (f - c) * t for c, f in zip((r, g, b), full))
+    return "".join(f"{round(c * 255):02x}" for c in mixed)
+
+
+def target_colour(cfg, pal):
+    """The rrggbb the LEDs get, or None without a palette."""
+    if cfg["colour"] == "off":
+        return "000000"
+    if cfg["colour"] == "custom":
+        base = hex6(cfg["custom"], DEFAULTS["custom"])
+    elif pal:
+        base = pal[ROLES.get(cfg["colour"], "ember")]
+    else:
+        return None
+    base = vivid(base, vivid_amount(cfg["vivid"]))
+    k = percent(cfg["brightness"], 100) / 100
+    return "".join(f"{round(int(base[i:i + 2], 16) * k):02x}" for i in (0, 2, 4))
+
+
+@contextmanager
+def locked(queue=False):
+    """One at a time: two OpenRGB processes on the same SMBus can garble each other.
+    queue=True: if a run is already waiting, yield False instead of waiting too (that
+    run reads the settings once it gets the lock, so it applies the newest ones)."""
+    RUN.mkdir(parents=True, exist_ok=True)
+    with open(QUEUE, "a") as q, open(LOCK, "a") as lock:
+        if queue:
+            try:
+                fcntl.flock(q, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if queue:
+            fcntl.flock(q, fcntl.LOCK_UN)   # the next run may queue behind this one
+        yield True
+
+
+def openrgb(*args, capture=False):
+    r = subprocess.run(["openrgb", *args], capture_output=True, text=True, timeout=60)
+    if capture:
+        if r.returncode != 0:
+            raise RuntimeError(f"openrgb exited {r.returncode}: {r.stderr.strip()[-200:]}")
+        return r.stdout
+    # failures would go unseen (callers run this in the background): keep them
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    LOG.write_text(f"openrgb {' '.join(args)}\nexit {r.returncode}\n{r.stdout}{r.stderr}")
+    return r.returncode
+
+
+def list_devices():
+    """Devices in OpenRGB's order (the index is what --device takes), as dicts:
+    name, cls (class_key of its type), modes (lower case), active (the [bracketed] mode)."""
+    out = openrgb("--list-detailed", capture=True)
+    devices = []
+    for ln in out.splitlines():
+        num, sep, name = ln.partition(": ")
+        if sep and num.isdigit():
+            devices.append({"name": name.strip(), "cls": "unknown", "modes": set(), "active": None})
+        elif devices and ln.strip().startswith("Type:"):
+            devices[-1]["cls"] = class_key(ln.split(":", 1)[1].strip())
+        elif devices and ln.strip().startswith("Modes:"):
+            for tok in re.findall(r"\[?'[^']*'\]?|\S+", ln.split(":", 1)[1]):
+                mode = tok.strip("[]'").lower()
+                devices[-1]["modes"].add(mode)
+                if tok.startswith("["):
+                    devices[-1]["active"] = mode
+    return devices
+
+
+def mode_for(modes, active):
+    """A device keeps playing its own effect (RAM: rainbow) until the mode changes.
+    One already on Static or Direct stays there; any other goes to Static where it
+    has one (held by the device itself), else Direct."""
+    if active in ("static", "direct"):
+        return active
+    for m in ("static", "direct"):
+        if m in modes:
+            return m
+    return None
+
+
+def apply(cfg, pal):
+    """Two openrgb runs (list, then set): each detects the hardware anew, so a device
+    that drops out in between (flaky RAM SMBus) shifts the numbers; rgb.log shows it."""
+    args = []
+    for i, d in enumerate(list_devices()):
+        c = class_config(cfg, d["cls"])
+        colour = target_colour(c, pal)
+        if not c["enabled"] or colour is None:
+            continue
+        args += ["--device", str(i)]
+        mode = mode_for(d["modes"], d["active"])
+        if mode:
+            args += ["--mode", mode]
+        args += ["--color", colour]
+    if args and openrgb(*args) != 0:
+        print(f"hotaru-rgb: openrgb failed, see {LOG}", file=sys.stderr)
+
+
+def main(argv):
+    if not shutil.which("openrgb") and "--print" not in argv:
+        print("hotaru-rgb: OpenRGB is not installed (sudo pacman -S openrgb)", file=sys.stderr)
+        return 0 if "--list" not in argv else 1
+    try:
+        if "--list" in argv:
+            with locked():
+                print("\n".join(f"{d['cls']}\t{d['name']}" for d in list_devices()))
+            return 0
+        if "--print" in argv:
+            colour = target_colour(config(), palette())
+            if colour is None:
+                print("hotaru-rgb: no palette yet (run hotaru-theme apply)", file=sys.stderr)
+                return 1
+            print(colour)
+            return 0
+        with locked(queue=True) as mine:
+            if not mine:
+                return 0
+            cfg, pal = config(), palette()   # read under the lock: the newest settings
+            if pal is None:   # custom / off colours still work
+                print("hotaru-rgb: no palette yet (run hotaru-theme apply)", file=sys.stderr)
+            if cfg["enabled"]:
+                apply(cfg, pal)
+    except subprocess.TimeoutExpired:
+        print("hotaru-rgb: openrgb timed out", file=sys.stderr)
+        return 1
+    except RuntimeError as e:
+        print(f"hotaru-rgb: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
