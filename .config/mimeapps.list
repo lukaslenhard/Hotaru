@@ -40,6 +40,18 @@ image/heic=org.gnome.Loupe.desktop
 image/jxl=org.gnome.Loupe.desktop
 application/pdf=zen.desktop
 inode/directory=org.gnome.Nautilus.desktop
+audio/mpeg=mpv.desktop
+audio/flac=mpv.desktop
+audio/ogg=mpv.desktop
+audio/x-wav=mpv.desktop
+audio/mp4=mpv.desktop
+audio/aac=mpv.desktop
+audio/opus=mpv.desktop
+text/plain=micro.desktop
+text/markdown=micro.desktop
+application/x-shellscript=micro.desktop
+text/x-python=micro.desktop
+application/json=micro.desktop
 
 [Added Associations]
 x-scheme-handler/http=userapp-Zen-G1UQR3.desktop;zen.desktop;
