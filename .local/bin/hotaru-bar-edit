@@ -688,4 +688,11 @@ class Editor(Gtk.Application):
 
 
 if __name__ == "__main__":
+    # started from the bar, stderr goes nowhere: keep errors in a log
+    try:
+        log = open(RUNTIME / "hotaru-bar-edit.log", "w", buffering=1)
+        os.dup2(log.fileno(), 2)
+        sys.stderr = log
+    except OSError:
+        pass
     sys.exit(Editor().run([]))

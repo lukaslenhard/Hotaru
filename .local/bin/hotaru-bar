@@ -201,7 +201,12 @@ def main(argv):
     if cmd == "apply":
         apply()
     elif cmd == "edit":
-        os.execv(str(BIN / "hotaru-bar-edit"), [str(BIN / "hotaru-bar-edit")])
+        # its own session: started from the bar's right-click, the editor would be a
+        # child of waybar, and waybar kills its children when the bar reloads (moving
+        # the bar to another edge reloads it)
+        subprocess.Popen([str(BIN / "hotaru-bar-edit")], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
     else:
         print(__doc__, file=sys.stderr)
         return 2
