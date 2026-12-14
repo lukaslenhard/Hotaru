@@ -94,7 +94,7 @@ STEPS = [
      "folder-pictures-symbolic", [SETTINGS_BIN, "--page", "wallpaper"]),
     ("colours", "Tune the colours", "Colour style, accent, glass panels",
      "applications-graphics-symbolic", [SETTINGS_BIN, "--page", "appearance"]),
-    ("bar", "Choose a bar style", "Islands, capsule, strip, glass, top or bottom",
+    ("bar", "Choose a bar style", "Islands, capsule, strip, glass; any screen edge",
      "view-continuous-symbolic", [SETTINGS_BIN, "--page", "bar"]),
     ("windows", "Window look", "Gaps, borders, blur strength, glass edges",
      "focus-windows-symbolic", [SETTINGS_BIN, "--page", "windows"]),
