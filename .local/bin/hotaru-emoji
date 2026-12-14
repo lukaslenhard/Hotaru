@@ -1,0 +1,72 @@
+#!/usr/bin/python3 -I
+"""rofi script mode for hotaru-launcher's emoji tab: emoji as big tile icons.
+
+rofi-emoji can only show an emoji as text, and rofi's theme can't change the
+text size per tab, so the emoji stayed tiny when you switched to the tab.
+This mode hands rofi each emoji as an icon instead, rendered once from Noto
+Color Emoji into ~/.cache/hotaru/emoji/ (about 2 s, the first time only).
+Search matches the name, keywords and group; Enter copies the emoji.
+Emoji list: /usr/share/rofi-emoji/all_emojis.txt (from the rofi-emoji package).
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+DATA = Path("/usr/share/rofi-emoji/all_emojis.txt")
+FONT = "/usr/share/fonts/noto/NotoColorEmoji.ttf"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "hotaru" / "emoji"
+SIZE = 72   # icon pixels; the tile draws it at element-icon size
+
+
+def emoji_list():
+    for line in DATA.read_text(encoding="utf-8").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 4:
+            emoji, group, _subgroup, name = parts[:4]
+            keywords = parts[4] if len(parts) > 4 else ""
+            yield emoji, group, name, keywords
+
+
+def icon_path(emoji):
+    return CACHE / ("-".join(f"{ord(c):x}" for c in emoji) + ".png")
+
+
+def render_missing(items):
+    missing = [e for e, *_ in items if not icon_path(e).exists()]
+    if not missing:
+        return
+    from PIL import Image, ImageDraw, ImageFont, features
+    layout = ImageFont.Layout.RAQM if features.check("raqm") else ImageFont.Layout.BASIC
+    font = ImageFont.truetype(FONT, 109, layout_engine=layout)   # the only size CBDT has
+    CACHE.mkdir(parents=True, exist_ok=True)
+    for emoji in missing:
+        im = Image.new("RGBA", (200, 160))
+        ImageDraw.Draw(im).text((100, 80), emoji, font=font, embedded_color=True, anchor="mm")
+        box = im.getbbox()
+        if box:
+            im = im.crop(box)
+        side = max(im.size)                      # centre on a square canvas
+        sq = Image.new("RGBA", (side, side))
+        sq.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
+        sq.resize((SIZE, SIZE), Image.LANCZOS).save(icon_path(emoji))
+
+
+def main():
+    if len(sys.argv) > 1 and os.environ.get("ROFI_INFO"):
+        # picked one: copy it, print nothing so rofi closes
+        subprocess.run(["wl-copy", "--", os.environ["ROFI_INFO"]])
+        return
+    if len(sys.argv) > 1:
+        return
+    items = list(emoji_list())
+    render_missing(items)
+    out = ["\0prompt\x1f󰞅  emoji", "\0no-custom\x1ftrue"]
+    for emoji, group, name, keywords in items:
+        meta = f"{keywords} {group}".replace("|", " ")
+        out.append(f"{name}\0icon\x1f{icon_path(emoji)}\x1fmeta\x1f{meta}\x1finfo\x1f{emoji}")
+    sys.stdout.write("\n".join(out) + "\n")
+
+
+if __name__ == "__main__":
+    main()

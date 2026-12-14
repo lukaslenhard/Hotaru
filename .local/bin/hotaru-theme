@@ -27,6 +27,7 @@ Generated files (do not edit by hand, they are overwritten):
     ~/.cache/hotaru/starship.toml         prompt (fish sets STARSHIP_CONFIG to it)
     ~/.cache/hotaru/logo.png              fastfetch logo (from templates/logo.svg)
     ~/.config/gtk-{3,4}.0/colors.css      GTK3 Breeze colours; gtk-4.0/hotaru.css for libadwaita
+    ~/.config/gtk-{3,4}.0/hotaru.css      no scrollbars, edge fades instead (+ libadwaita colours in 4.0)
     VS Code "Hotaru" theme, ~/.cache/wal/colors.json (Zen via Pywalfox), Discord mod themes
     RGB lighting via OpenRGB (hotaru-rgb: its daemon brings the new colours in as a wave)
     [Colors:*] + [WM] in ~/.config/kdeglobals, ~/.local/share/color-schemes/Hotaru.colors  Qt/KDE apps
@@ -633,15 +634,39 @@ def gtk_adwaita(p):
     return css
 
 
+def gtk_scroll_css(p):
+    """No scrollbars: an edge that can scroll further gets a soft fade and an accent
+    hairline instead. GTK only draws a scrolled window's undershoot node on the sides
+    where there is more to scroll, so the hint disappears at the ends."""
+    def rgba(hexc, alpha):
+        h = hexc.lstrip("#")
+        return f"rgba({int(h[0:2], 16)}, {int(h[2:4], 16)}, {int(h[4:6], 16)}, {alpha})"
+    glow, shade = rgba(p["ember"], 0.22), rgba(p["base"], 0.7)
+    css = [f"/* {HEADER} */",
+           "scrollbar, scrollbar * { opacity: 0; min-width: 0; min-height: 0; margin: 0;"
+           " padding: 0; border: none; background: none; box-shadow: none; }"]
+    # GTK draws the undershoot as a 40px strip along that edge: a soft accent glow
+    # over a darker shade, both fading out inwards
+    for side, to in (("top", "bottom"), ("bottom", "top"), ("left", "right"), ("right", "left")):
+        css.append(
+            f"scrolledwindow > undershoot.{side} {{ box-shadow: none; padding: 0;"
+            f" background-color: transparent; background-repeat: no-repeat;"
+            f" background-image: linear-gradient(to {to}, {glow}, transparent 60%),"
+            f" linear-gradient(to {to}, {shade}, transparent); }}")
+    return "\n".join(css) + "\n"
+
+
 def write_gtk(p):
     breeze = f"/* {HEADER} */\n" + gtk_breeze(p)
     for v in ("gtk-3.0", "gtk-4.0"):
         write(CFG / v / "colors.css", breeze)
-    write(CFG / "gtk-4.0" / "hotaru.css", gtk_adwaita(p))
-    g = CFG / "gtk-4.0" / "gtk.css"
-    s = g.read_text() if g.exists() else ""
-    if "hotaru.css" not in s:
-        write(g, s.rstrip("\n") + ("\n" if s.strip() else "") + "@import 'hotaru.css';\n")
+    write(CFG / "gtk-4.0" / "hotaru.css", gtk_adwaita(p) + gtk_scroll_css(p))
+    write(CFG / "gtk-3.0" / "hotaru.css", gtk_scroll_css(p))
+    for v in ("gtk-3.0", "gtk-4.0"):
+        g = CFG / v / "gtk.css"
+        s = g.read_text() if g.exists() else ""
+        if "hotaru.css" not in s:
+            write(g, s.rstrip("\n") + ("\n" if s.strip() else "") + "@import 'hotaru.css';\n")
 
 
 LOGO_OUT = CACHE / "hotaru" / "logo.png"

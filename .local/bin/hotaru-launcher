@@ -6,7 +6,7 @@
 # One rofi window with these tabs (Ctrl+Tab / Shift+Ctrl+Tab or click to switch):
 #   apps   app grid, most-used first
 #   calc   live calculator (rofi-calc + qalc); Enter copies the result
-#   emoji  emoji search (rofi-emoji); Enter copies the emoji
+#   emoji  emoji grid, big icons (hotaru-emoji); Enter copies the emoji
 #   web    type, Enter: search the web in the default browser
 #   󰒓      settings: pages of Hotaru Settings (hotaru-launcher-settings)
 #   󰐥      power: lock, log out, suspend, reboot, shut down (hotaru-launcher-power)
@@ -40,11 +40,6 @@ day=$(LC_TIME=en_GB.UTF-8 date '+%A, %-d %B')
 header="textbox-hello { content: \"${jp}\"; }
 textbox-date  { content: \"${en}  ·  ${day}\"; }
 textbox-clock { content: \"$(date +%H:%M)\"; }"
-# emoji have no icon: opened straight on that tab, draw them big instead
-# (theme rules can't follow a tab switch, so the other entries keep the app grid)
-[[ $show == emoji ]] && header+="
-element { children: [ element-text ]; padding: 22px 0; }
-element-text { font: \"Noto Sans 26\"; vertical-align: 0.5; }"
 
 # rofi's desktop cache never notices installed/removed apps: drop it when an
 # applications folder changed after it was written
@@ -56,13 +51,13 @@ if [[ -f $cache ]]; then
     done
 fi
 
-# only offer the calc/emoji tabs if their rofi plugins are installed
-# (rofi-calc, rofi-emoji); a missing plugin makes rofi refuse to start
+# only offer the calc tab if the rofi-calc plugin is installed (a missing
+# plugin makes rofi refuse to start); the emoji tab needs rofi-emoji's list
 modi="drun"
-for m in calc emoji; do
-    if [[ -e /usr/lib/rofi/$m.so || -e /usr/lib/rofi/lib$m.so ]]; then modi+=",$m"
-    elif [[ $show == "$m" ]]; then show=drun; fi
-done
+if [[ -e /usr/lib/rofi/calc.so || -e /usr/lib/rofi/libcalc.so ]]; then modi+=",calc"
+elif [[ $show == calc ]]; then show=drun; fi
+if [[ -r /usr/share/rofi-emoji/all_emojis.txt ]]; then modi+=",emoji:$HOME/.local/bin/hotaru-emoji"
+elif [[ $show == emoji ]]; then show=drun; fi
 modi+=",web:$HOME/.local/bin/hotaru-websearch"
 modi+=",settings:$HOME/.local/bin/hotaru-launcher-settings"
 modi+=",power:$HOME/.local/bin/hotaru-launcher-power"
@@ -73,12 +68,9 @@ exec rofi -show "$show" \
     -theme-str "$header" \
     -display-drun "󰀻  apps" \
     -display-calc "󰃬  calc" \
-    -display-emoji "󰞅  emoji" \
     -display-web "󰖟  web" \
     -drun-use-desktop-cache \
     -calc-command "printf '%s' '{result}' | wl-copy" \
     -no-sort -no-history -terse -hint-result "= " \
     -hint-welcome "maths and conversions: 2^16 · 15% * 80 · 5 ft to cm · 100 EUR to USD" \
-    -emoji-mode copy \
-    -emoji-format "{emoji}" \
     "${@:2}"
