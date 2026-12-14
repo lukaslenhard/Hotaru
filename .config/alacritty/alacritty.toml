@@ -3,7 +3,7 @@ TERM = "xterm-256color"
 WINIT_X11_SCALE_FACTOR = "1"
 
 [window]
-padding = { x = 12, y = 10 }
+padding = { x = 30, y = 28 }
 dynamic_padding = false
 decorations = "full"
 title = "Alacritty@CachyOS"
@@ -27,22 +27,22 @@ multiplier = 3
 draw_bold_text_with_bright_colors = true
 
 [font]
-size = 10
+size = 11
 
 [font.normal]
-family = "monospace"
+family = "MesloLGSDZ Nerd Font Mono"
 style = "Bold"
 
 [font.bold]
-family = "monospace"
+family = "MesloLGSDZ Nerd Font Mono"
 style = "Black"
 
 [font.italic]
-family = "monospace"
+family = "MesloLGSDZ Nerd Font Mono"
 style = "Bold Italic"
 
 [font.bold_italic]
-family = "monospace"
+family = "MesloLGSDZ Nerd Font Mono"
 style = "Black Italic"
 
 [selection]
@@ -50,7 +50,7 @@ semantic_escape_chars = ",│`|:\"' ()[]{}<>\t"
 save_to_clipboard = true
 
 [cursor]
-style = "Underline"
+style = { shape = "Underline", blinking = "Off" }
 vi_mode_style = "None"
 unfocused_hollow = true
 thickness = 0.15
