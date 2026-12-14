@@ -50,7 +50,8 @@ wallpaper and the whole desktop recolours itself.
   your folders, each shown as a fanned stack of its pictures; Enter opens one,
   Backspace goes back. The default wallpaper, *star trails over a firefly
   meadow*, comes with Hotaru in `~/Pictures/Wallpapers/Hotaru`; more free
-  night-time wallpapers (fireflies, torii, Kyoto lanterns, night sakura) go there too.
+  night-time wallpapers (fireflies, torii, Kyoto lanterns, night sakura, red lanterns
+  and shrines) go there too.
 - **Control center:** Hotaru Settings is the one place for everything: also
   battery warnings and charge limit, night light (schedule or sunset to
   sunrise), wallpaper slideshow, desktop widgets, touchpad, screenshots and
