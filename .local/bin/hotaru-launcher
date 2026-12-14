@@ -47,14 +47,14 @@ esac
 
 # header text for launcher.rasi (rofi's -mesg only works in dmenu mode)
 hour=$(date +%-H)
-if   (( hour < 5 ));  then jp="おやすみ";   en="good night"
-elif (( hour < 11 )); then jp="おはよう";   en="good morning"
-elif (( hour < 18 )); then jp="こんにちは"; en="good afternoon"
-else                       jp="こんばんは"; en="good evening"
+if   (( hour < 5 ));  then jp="おやすみ"     # good night
+elif (( hour < 11 )); then jp="おはよう"     # good morning
+elif (( hour < 18 )); then jp="こんにちは"   # good afternoon
+else                       jp="こんばんは"   # good evening
 fi
 day=$(LC_TIME=en_GB.UTF-8 date '+%A, %-d %B')
 header="textbox-hello { content: \"${jp}\"; }
-textbox-date  { content: \"${en}  ·  ${day}\"; }
+textbox-date  { content: \"${day}\"; }
 textbox-clock { content: \"$(date +%H:%M)\"; }"
 
 # rofi's desktop cache never notices installed/removed apps: drop it when an

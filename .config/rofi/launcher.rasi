@@ -19,37 +19,38 @@ mainbox {
     children: [ header, inputbar, message, listview ];
 }
 
-/* ── header: greeting + date on the left, big clock on the right ── */
+/* ── header: greeting on the left, big clock with the date under it on the right ── */
 header {
     orientation: horizontal;
     padding:     0 4px;
     spacing:     12px;
-    children:    [ greeting, textbox-clock ];
+    children:    [ textbox-hello, clock ];
     expand:      false;
 }
-greeting {
-    orientation: vertical;
-    spacing:     2px;
-    children:    [ textbox-hello, textbox-date ];
-    expand:      true;
-}
 textbox-hello {
-    content:      "こんにちは";
-    font:         "Noto Sans Bold 19";
-    text-color:   @gold;
-    markup:       true;
+    content:        "こんにちは";
+    font:           "Noto Sans Bold 19";
+    text-color:     @gold;
+    markup:         true;
+    expand:         true;
+    vertical-align: 0.5;
 }
-textbox-date {
-    content:      "";
-    font:         "Noto Sans 11";
-    text-color:   @subtext;
+clock {
+    orientation: vertical;
+    spacing:     4px;
+    children:    [ textbox-clock, textbox-date ];
+    expand:      false;
 }
 textbox-clock {
     content:          "";
     font:             "Noto Sans Light 34";
     text-color:       @text;
-    expand:           false;
-    vertical-align:   0.5;
+    horizontal-align: 1.0;
+}
+textbox-date {
+    content:          "";
+    font:             "Noto Sans 11";
+    text-color:       @subtext;
     horizontal-align: 1.0;
 }
 
