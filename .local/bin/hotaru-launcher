@@ -88,6 +88,8 @@ $place" \
     -display-web "󰖟  web" \
     -drun-use-desktop-cache \
     -calc-command "printf '%s' '{result}' | wl-copy" \
-    -no-sort -no-history -terse -hint-result "= " \
+    -sort -sorting-method fzf \
+    -drun-match-fields "name,generic,keywords" \
+    -no-history -terse -hint-result "= " \
     -hint-welcome "maths and conversions: 2^16 · 15% * 80 · 5 ft to cm · 100 EUR to USD" \
     "${@:2}"
