@@ -1339,13 +1339,17 @@ class Flyout:
             bar = json.loads((Path.home() / ".config/hotaru/desktop.json").read_text()).get("bar", {})
         except (OSError, ValueError):
             bar = {}
-        edge = LS.Edge.BOTTOM if bar.get("position") == "bottom" else LS.Edge.TOP
+        edges = {"top": LS.Edge.TOP, "bottom": LS.Edge.BOTTOM,
+                 "left": LS.Edge.LEFT, "right": LS.Edge.RIGHT}
+        edge = edges.get(bar.get("position"), LS.Edge.TOP)
         self.page = PAGE_CLASSES[name](self)
         LS.set_anchor(w, edge, True)
         LS.set_margin(w, edge, 8)
         if not getattr(self.page, "centered", False):     # media drops down under the clock
-            LS.set_anchor(w, LS.Edge.RIGHT, True)
-            LS.set_margin(w, LS.Edge.RIGHT, 14)
+            # next to a top/bottom bar: at its right end; next to a side bar: at the top
+            side = LS.Edge.TOP if edge in (LS.Edge.LEFT, LS.Edge.RIGHT) else LS.Edge.RIGHT
+            LS.set_anchor(w, side, True)
+            LS.set_margin(w, side, 14)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.on_key)
         w.add_controller(keys)

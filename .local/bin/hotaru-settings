@@ -246,78 +246,10 @@ def edid_hdr(output):
     return False
 
 
-# ── waybar themes ───────────────────────────────────────────────────────────
-WAYBAR = HOME / ".config" / "waybar"
-SWAYNC = HOME / ".config" / "swaync" / "config.json"
-ISLANDS = ("#custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, "
-           "#tray, #custom-notifications, #custom-power")
-FLAT = (f"{ISLANDS} {{ background: transparent; border-color: transparent; }}\n"
-        # no visible islands -> every item gets the same gap: 10px padding on each side
-        # plus the bar's 8px spacing, also between the items inside the groups
-        f"{ISLANDS} {{ padding: 0 10px; }}\n"
-        "#sensors, #system { padding: 0; }\n"
-        "#temperature, #pulseaudio, #backlight, #bluetooth, #network, #battery "
-        "{ padding: 0 10px; margin-right: 8px; }\n"
-        "#temperature.gpu, #network { margin-right: 0; }\n"
-        "#workspaces { padding: 0 4px; }\n"
-        "#tray.empty { padding: 0; margin: 0 -4px; }\n")   # empty tray: cancel its 8px gap
-GLASS_EDGE = "border: 1px solid alpha(@text, 0.09); box-shadow: inset 0 1px alpha(@text, 0.06);"
-# name: (label, floating?, css). {edge} is the side of the bar facing the screen.
-BAR_THEMES = {
-    "islands": ("Islands (solid)", True, ""),
-    "glass-islands": ("Glass islands", True,
-                      f"{ISLANDS} {{ background: alpha(@base, 0.50); {GLASS_EDGE} }}\n"),
-    "capsule": ("Capsule (one floating bar)", True,
-                "window#waybar { background: @mantle; border: 1px solid @surface; border-radius: 14px; }\n"
-                + FLAT),
-    "glass-capsule": ("Glass capsule", True,
-                      f"window#waybar {{ background: alpha(@base, 0.50); {GLASS_EDGE} border-radius: 14px; }}\n"
-                      + FLAT),
-    "strip": ("Strip (full width, solid)", False,
-              "window#waybar { background: @mantle; border-{inner}: 1px solid @surface; }\n"
-              + FLAT.replace("border-color: transparent;", "border-color: transparent; border-radius: 8px;")),
-    "glass-strip": ("Glass strip (full width)", False,
-                    "window#waybar { background: alpha(@base, 0.55); border-{inner}: 1px solid alpha(@text, 0.08); }\n"
-                    + FLAT),
-    "minimal": ("Minimal (text only)", True, FLAT),
-}
-BAR_DEFAULT = {"theme": "islands", "position": "top", "height": 38, "gap": 8}
-
-
-def jsonc_set(text, key, value):
-    """Set a top-level `"key": value,` line in the waybar jsonc, keeping comments."""
-    import re
-    line = f'    "{key}": {json.dumps(value)},'
-    pat = re.compile(rf'^    "{re.escape(key)}":[^\n]*$', re.M)
-    if pat.search(text):
-        return pat.sub(lambda _m: line, text, count=1)
-    return re.sub(r'^(    "height":[^\n]*\n)', lambda m: m.group(1) + line + "\n", text, count=1, flags=re.M)
-
-
-def apply_bar(bar):
-    bar = {**BAR_DEFAULT, **bar}
-    label, floating, css = BAR_THEMES.get(bar["theme"], BAR_THEMES["islands"])
-    top = bar["position"] == "top"
-    gap = bar["gap"] if floating else 0
-    cfg = WAYBAR / "config.jsonc"
-    text = cfg.read_text()
-    for k, v in (("position", bar["position"]), ("height", bar["height"]),
-                 ("margin-top", gap if top else 0), ("margin-bottom", 0 if top else gap),
-                 ("margin-left", 14 if floating else 0), ("margin-right", 14 if floating else 0)):
-        text = jsonc_set(text, k, v)
-    cfg.write_text(text)
-    (WAYBAR / "theme.css").write_text(
-        f"/* {label}: written by Hotaru Settings > Bar */\n"
-        + css.replace("{inner}", "bottom" if top else "top"))
-    # notifications follow the bar's edge
-    try:
-        sw = json.loads(SWAYNC.read_text())
-        sw["positionY"] = "top" if top else "bottom"
-        SWAYNC.write_text(json.dumps(sw, indent=2) + "\n")
-        sh("swaync-client", "--reload-config")
-    except (OSError, ValueError):
-        pass
-    subprocess.run(["pkill", "-USR2", "-x", "waybar"])   # reload config + style
+# ── waybar: themes, position, item order live in hotaru-bar ────────────────────
+BAR = load_script("hotaru_bar", BIN / "hotaru-bar")
+BAR_THEMES, BAR_DEFAULT = BAR.BAR_THEMES, BAR.BAR_DEFAULT
+apply_bar = BAR.apply
 
 
 # ── app-wide CSS: the settings app wears the current Hotaru palette ────────
@@ -472,6 +404,16 @@ class HotaruWindow(Adw.ApplicationWindow):
 
         def flush():
             self._save_source = None
+            # the bar's edit mode (hotaru-bar-edit) writes "bar" behind our back:
+            # the copy on disk wins
+            try:
+                on_disk = json.loads(DESKTOP.read_text()).get("bar")
+            except (OSError, ValueError):
+                on_disk = None
+            if on_disk is not None:
+                self.desk["bar"] = on_disk
+            else:
+                self.desk.pop("bar", None)
             DESKTOP.parent.mkdir(parents=True, exist_ok=True)
             DESKTOP.write_text(json.dumps(self.desk, indent=2) + "\n")
             write_user_lua(self.desk)
@@ -1111,17 +1053,20 @@ class HotaruWindow(Adw.ApplicationWindow):
 
     # ── bar ──────────────────────────────────────────────────────────────
     def page_bar(self):
-        bar = {**BAR_DEFAULT, **self.desk.get("bar", {})}
         page = Adw.PreferencesPage()
 
         def update(key, value):
             if self._loading:
                 return
+            # the bar's edit mode writes desktop.json too: start from what is on disk
+            _, bar = BAR.load()
             bar[key] = value
             self.desk["bar"] = dict(bar)
-            self.save_desk()
+            BAR.save(bar)
             apply_bar(bar)
             gap_row.set_sensitive(BAR_THEMES[bar["theme"]][1])
+
+        _, bar = BAR.load()
 
         g = Adw.PreferencesGroup(title="Look", description="The bar reloads instantly.")
         themes = list(BAR_THEMES)
@@ -1130,14 +1075,15 @@ class HotaruWindow(Adw.ApplicationWindow):
         tr.set_selected(themes.index(bar["theme"]) if bar["theme"] in themes else 0)
         tr.connect("notify::selected", lambda w, _: update("theme", themes[w.get_selected()]))
         g.add(tr)
-        pos = ["top", "bottom"]
-        pr = Adw.ComboRow(title="Position", model=Gtk.StringList.new(["Top", "Bottom"]),
+        pos = list(BAR.POSITIONS)
+        pr = Adw.ComboRow(title="Position", model=Gtk.StringList.new(list(BAR.POSITIONS.values())),
                           subtitle="Flyouts and notifications follow the bar")
         pr.set_selected(pos.index(bar["position"]) if bar["position"] in pos else 0)
         pr.connect("notify::selected", lambda w, _: update("position", pos[w.get_selected()]))
         g.add(pr)
         hr = Adw.SpinRow.new_with_range(26, 56, 1)
-        hr.set_title("Height")
+        hr.set_title("Thickness")
+        hr.set_subtitle("Height of a top or bottom bar, width of a side bar")
         hr.set_value(bar["height"])
         hr.connect("notify::value", lambda w, _: update("height", int(w.get_value())))
         g.add(hr)
@@ -1150,12 +1096,33 @@ class HotaruWindow(Adw.ApplicationWindow):
         g.add(gap_row)
         page.add(g)
 
+        gl = Adw.PreferencesGroup(
+            title="Items",
+            description="Or right-click empty space in the bar: the items start to wiggle "
+                        "and you can drag them where you want them.")
+        edit = Adw.ButtonRow(title="Edit layout…", start_icon_name="document-edit-symbolic")
+        edit.connect("activated", lambda *_: subprocess.Popen(
+            [str(BIN / "hotaru-bar"), "edit"], start_new_session=True))
+        gl.add(edit)
+        rl = Adw.ButtonRow(title="Reset item order", start_icon_name="edit-undo-symbolic")
+
+        def reset_layout(*_):
+            _, cur = BAR.load()
+            cur.pop("layout", None)
+            self.desk["bar"] = dict(cur)
+            BAR.save(cur)
+            apply_bar(cur)
+            self.toast("Bar items back in their default order")
+        rl.connect("activated", reset_layout)
+        gl.add(rl)
+        page.add(gl)
+
         b = Gtk.Button(label="Reset to defaults", halign=Gtk.Align.CENTER, margin_top=6,
                        css_classes=["pill"])
 
         def reset(*_):
             self.desk.pop("bar", None)
-            self.save_desk()
+            BAR.save(dict(BAR_DEFAULT))
             apply_bar(BAR_DEFAULT)
             self.rebuild("bar")
         b.connect("clicked", reset)

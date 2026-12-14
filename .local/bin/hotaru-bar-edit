@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""hotaru-bar-edit: edit mode for the Hotaru 蛍 bar.
+
+Opened by right-clicking empty space in the bar (or Hotaru Settings > Bar > Edit
+layout). A copy of the bar covers the real one; its items wiggle and can be dragged
+between the bar's three sections, or onto "Hidden" to take them off the bar. The
+card next to it moves the bar to the top, bottom, left or right.
+
+    Enter / Done / click outside   save and reload the bar
+    Esc / Cancel                   leave everything as it was
+"""
+import os
+import sys
+
+# GTK >= 4.24 attaches an (empty) ext-background-effect to every surface, and Hyprland
+# then lets that override its blur rule -> no glass (same as hotaru-flyout)
+os.environ.setdefault("GDK_WAYLAND_DISABLE", "ext_background_effect_manager_v1")
+# gtk4-layer-shell must be loaded before libwayland-client
+_LS = "/usr/lib/libgtk4-layer-shell.so"
+if os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):
+    os.environ["LD_PRELOAD"] = f"{_LS} {os.environ.get('LD_PRELOAD', '')}".strip()
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+import copy  # noqa: E402
+import importlib.machinery  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import subprocess  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import gi  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gdk, GLib, GObject, Graphene, Gtk  # noqa: E402
+from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+
+HOME = Path.home()
+PALETTE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "hotaru" / "palette.json"
+KOHAKU = {"base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "text": "e6dfcb",
+          "subtext": "8a8372", "ember": "d0a06a", "gold": "e0b050", "red": "d0685a"}
+
+
+def load_bar_module():
+    path = HOME / ".local" / "bin" / "hotaru-bar"
+    loader = importlib.machinery.SourceFileLoader("hotaru_bar", str(path))
+    spec = importlib.util.spec_from_loader("hotaru_bar", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+BAR = load_bar_module()
+
+
+def palette():
+    try:
+        return {**KOHAKU, **json.loads(PALETTE.read_text())}
+    except (OSError, ValueError):
+        return dict(KOHAKU)
+
+
+def css(p):
+    def a(h, alpha):
+        r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+        return f"rgba({r},{g},{b},{alpha})"
+    return f"""
+    * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; }}
+    window.edit {{ background: {a(p['base'], 0.35)}; }}
+    .strip {{ background: {a(p['base'], 0.94)}; border: 1px solid {a(p['ember'], 0.35)}; }}
+    .zone {{ border: 1px dashed {a(p['text'], 0.16)}; border-radius: 12px; padding: 4px;
+             min-width: 40px; min-height: 30px; }}
+    .zone.over {{ border-color: #{p['ember']}; background: {a(p['ember'], 0.10)}; }}
+    .zone-label {{ color: {a(p['text'], 0.35)}; font-size: 9pt; font-weight: 700; padding: 0 8px; }}
+    .chip {{ background: #{p['mantle']}; border: 1px solid {a(p['ember'], 0.30)};
+             border-radius: 10px; padding: 4px 12px; color: #{p['text']}; }}
+    .chip:hover {{ background: {a(p['ember'], 0.22)}; border-color: #{p['ember']}; }}
+    .chip.dragging {{ opacity: 0.25; }}
+    .chip .glyph {{ font-family: "MesloLGM Nerd Font Propo"; font-size: 13pt; color: #{p['ember']}; }}
+    .chip .name {{ font-size: 10pt; font-weight: 600; }}
+    .card {{ background: {a(p['base'], 0.92)}; border: 1px solid {a(p['text'], 0.10)};
+             border-radius: 22px; padding: 20px; color: #{p['text']}; }}
+    .title {{ font-size: 14pt; font-weight: 800; color: #{p['ember']}; }}
+    .hint {{ color: #{p['subtext']}; font-size: 10pt; }}
+    .section {{ color: #{p['subtext']}; font-size: 9.5pt; font-weight: 700; }}
+    .hidden-zone {{ min-height: 46px; }}
+    button.pos, button.act {{ background: {a(p['surface'], 0.9)}; border: 1px solid {a(p['text'], 0.08)};
+             border-radius: 12px; padding: 6px 14px; color: #{p['text']}; box-shadow: none; }}
+    button.pos:hover, button.act:hover {{ background: {a(p['ember'], 0.25)}; }}
+    button.pos.on {{ background: #{p['ember']}; color: #{p['base']}; }}
+    button.act.primary {{ background: #{p['ember']}; color: #{p['base']}; font-weight: 700; }}
+    """
+
+
+class Wiggle(Gtk.Widget):
+    """Draws its child slightly rotated, rocking back and forth (GTK's CSS parses
+    transform/animation but doesn't apply them to widgets, so this does it by hand)."""
+    AMPLITUDE = 1.8   # degrees
+    PERIOD = 0.32     # seconds per rock
+
+    def __init__(self, child, phase):
+        super().__init__(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.set_layout_manager(Gtk.BinLayout())
+        child.set_parent(self)
+        self.child, self.phase, self.still = child, phase, False
+        self.add_tick_callback(lambda w, _clock: (w.queue_draw(), True)[1])
+
+    def do_snapshot(self, snapshot):
+        import math
+        w, h = self.get_width(), self.get_height()
+        t = GLib.get_monotonic_time() / 1e6
+        angle = 0.0 if self.still else self.AMPLITUDE * math.sin(
+            2 * math.pi * t / self.PERIOD + self.phase)
+        snapshot.save()
+        snapshot.translate(Graphene.Point().init(w / 2, h / 2))
+        snapshot.rotate(angle)
+        snapshot.translate(Graphene.Point().init(-w / 2, -h / 2))
+        self.snapshot_child(self.child, snapshot)
+        snapshot.restore()
+
+    def do_dispose(self):
+        if self.child is not None:
+            self.child.unparent()
+            self.child = None
+
+
+class Editor(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="dev.hotaru.BarEdit")
+        self.win = None
+
+    def do_activate(self):
+        if self.win:                       # a second right-click: toggle off (save)
+            self.finish(save=True)
+            return
+        _, self.bar = BAR.load()
+        self.bar = copy.deepcopy(self.bar)
+        self.layout = BAR.layout_of(self.bar)
+        self.layout.setdefault("hidden", [])
+        self.provider = Gtk.CssProvider()
+        self.provider.load_from_string(css(palette()))
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), self.provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        w = self.win = Gtk.Window(application=self, css_classes=["edit"], decorated=False)
+        LS.init_for_window(w)
+        LS.set_layer(w, LS.Layer.OVERLAY)
+        LS.set_namespace(w, "hotaru-bar-edit")
+        LS.set_keyboard_mode(w, LS.KeyboardMode.EXCLUSIVE)
+        LS.set_exclusive_zone(w, -1)
+        for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+            LS.set_anchor(w, e, True)
+        mon = self.focused_monitor()
+        if mon:
+            LS.set_monitor(w, mon)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_key)
+        w.add_controller(keys)
+        # a click on the dimmed screen (not on the bar copy or the card) saves and closes
+        click = Gtk.GestureClick()
+        click.connect("released", self.on_backdrop_click)
+        w.add_controller(click)
+        self.build()
+        w.present()
+
+    @staticmethod
+    def focused_monitor():
+        try:
+            out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True,
+                                 text=True, timeout=3).stdout
+            name = next(m["name"] for m in json.loads(out) if m.get("focused"))
+        except (StopIteration, ValueError, OSError, subprocess.SubprocessError):
+            return None
+        mons = Gdk.Display.get_default().get_monitors()
+        return next((mons.get_item(i) for i in range(mons.get_n_items())
+                     if mons.get_item(i).get_connector() == name), None)
+
+    # ── layout ───────────────────────────────────────────────────────────
+    def build(self):
+        pos = self.bar["position"]
+        vert = pos in ("left", "right")
+        along = Gtk.Orientation.VERTICAL if vert else Gtk.Orientation.HORIZONTAL
+        across = Gtk.Orientation.HORIZONTAL if vert else Gtk.Orientation.VERTICAL
+
+        # the bar copy: full length at the bar's edge, three drop zones
+        strip = Gtk.CenterBox(orientation=along, css_classes=["strip"])
+        thick = max(int(self.bar["height"]), 30) + 12
+        if vert:
+            strip.set_size_request(thick + 40, -1)
+        else:
+            strip.set_size_request(-1, thick)
+        for i, name in enumerate(BAR.SECTIONS):
+            zone = self.zone(name, along, vert)
+            zone.set_margin_top(6); zone.set_margin_bottom(6)
+            zone.set_margin_start(6); zone.set_margin_end(6)
+            (strip.set_start_widget, strip.set_center_widget, strip.set_end_widget)[i](zone)
+        self.strip = strip
+
+        card = self.card(vert)
+        self.cardw = card
+        outer = Gtk.Box(orientation=across, spacing=24)
+        holder = Gtk.Box(orientation=across, hexpand=True, vexpand=True)
+        card.set_halign(Gtk.Align.CENTER)
+        card.set_valign(Gtk.Align.CENTER)
+        holder.append(card)
+        first = pos in ("top", "left")
+        for widget in ((strip, holder) if first else (holder, strip)):
+            outer.append(widget)
+        self.win.set_child(outer)
+
+    def zone(self, name, orientation, vert):
+        box = Gtk.Box(orientation=orientation, spacing=6, css_classes=["zone"])
+        if name == "center":
+            box.set_halign(Gtk.Align.CENTER)
+            box.set_valign(Gtk.Align.CENTER)
+        for i, mod in enumerate(self.layout[name]):
+            box.append(self.chip(mod, i, compact=vert))
+        if not self.layout[name]:
+            box.append(Gtk.Label(label={"left": "start", "center": "middle",
+                                        "right": "end"}[name], css_classes=["zone-label"]))
+        self.drop_target(box, name, orientation)
+        return box
+
+    def chip(self, mod, index, compact=False):
+        label, glyph = BAR.MODULES[mod]
+        box = Gtk.Box(spacing=8, css_classes=["chip"])
+        box.append(Gtk.Label(label=glyph, css_classes=["glyph"]))
+        if not compact:
+            box.append(Gtk.Label(label=label, css_classes=["name"]))
+        box.set_tooltip_text(label)
+        wig = Wiggle(box, phase=index * 1.7)
+        wig.module = mod
+        src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        src.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(mod))
+        src.connect("drag-begin", self.on_drag_begin, box, wig)
+        src.connect("drag-end", lambda *_: (box.remove_css_class("dragging"),
+                                            setattr(wig, "still", False)))
+        wig.add_controller(src)
+        return wig
+
+    def drop_target(self, box, name, orientation):
+        t = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        t.connect("enter", lambda *_: (box.add_css_class("over"), Gdk.DragAction.MOVE)[1])
+        t.connect("leave", lambda *_: box.remove_css_class("over"))
+        t.connect("drop", self.on_drop, box, name, orientation)
+        box.add_controller(t)
+
+    def card(self, vert):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["card"])
+        card.set_size_request(520, -1)
+        card.append(Gtk.Label(label="Edit the bar", css_classes=["title"], xalign=0))
+        card.append(Gtk.Label(
+            label="Drag the items to sort them, or onto Hidden to take them off the bar.",
+            css_classes=["hint"], xalign=0, wrap=True))
+
+        card.append(Gtk.Label(label="POSITION", css_classes=["section"], xalign=0))
+        row = Gtk.Box(spacing=8, homogeneous=True)
+        for key, text in BAR.POSITIONS.items():
+            b = Gtk.Button(label=text, css_classes=["pos"] + (["on"] if key == self.bar["position"] else []))
+            b.connect("clicked", self.on_position, key)
+            row.append(b)
+        card.append(row)
+
+        card.append(Gtk.Label(label="HIDDEN", css_classes=["section"], xalign=0))
+        hidden = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=4,
+                             column_spacing=6, row_spacing=6,
+                             css_classes=["zone", "hidden-zone"])
+        for i, mod in enumerate(self.layout["hidden"]):
+            hidden.append(self.chip(mod, i))
+        if not self.layout["hidden"]:
+            hidden.append(Gtk.Label(label="drop items here to hide them", css_classes=["zone-label"]))
+        self.drop_target(hidden, "hidden", Gtk.Orientation.HORIZONTAL)
+        card.append(hidden)
+
+        acts = Gtk.Box(spacing=8, margin_top=4)
+        reset = Gtk.Button(label="Reset", css_classes=["act"])
+        reset.connect("clicked", self.on_reset)
+        acts.append(reset)
+        acts.append(Gtk.Box(hexpand=True))
+        cancel = Gtk.Button(label="Cancel", css_classes=["act"])
+        cancel.connect("clicked", lambda *_: self.finish(save=False))
+        done = Gtk.Button(label="Done", css_classes=["act", "primary"])
+        done.connect("clicked", lambda *_: self.finish(save=True))
+        acts.append(cancel)
+        acts.append(done)
+        card.append(acts)
+        return card
+
+    # ── events ───────────────────────────────────────────────────────────
+    def on_drag_begin(self, src, drag, box, wig):
+        src.set_icon(Gtk.WidgetPaintable.new(box), 20, 14)
+        box.add_css_class("dragging")
+        wig.still = True
+
+    def on_drop(self, target, value, x, y, box, name, orientation):
+        mod = value
+        # where in the zone: count the chips whose middle lies before the pointer
+        index = 0
+        for child in self.children(box):
+            if getattr(child, "module", None) in (None, mod):
+                continue
+            ok, rect = child.compute_bounds(box)
+            if not ok:
+                continue
+            mid = (rect.get_x() + rect.get_width() / 2 if orientation == Gtk.Orientation.HORIZONTAL
+                   else rect.get_y() + rect.get_height() / 2)
+            if (x if orientation == Gtk.Orientation.HORIZONTAL else y) > mid:
+                index += 1
+        for sec in (*BAR.SECTIONS, "hidden"):
+            if mod in self.layout[sec]:
+                self.layout[sec].remove(mod)
+        self.layout[name].insert(index, mod)
+        GLib.idle_add(self.rebuild)       # not while the drop is still being handled
+        return True
+
+    @staticmethod
+    def children(box):
+        out, c = [], box.get_first_child()
+        while c:
+            # FlowBox wraps each chip in a FlowBoxChild
+            inner = c.get_child() if isinstance(c, Gtk.FlowBoxChild) else c
+            out.append(inner)
+            c = c.get_next_sibling()
+        return out
+
+    def rebuild(self):
+        self.build()
+        return False
+
+    def on_position(self, _b, key):
+        self.bar["position"] = key
+        self.rebuild()
+
+    def on_reset(self, *_):
+        self.layout = {**copy.deepcopy(BAR.DEFAULT_LAYOUT), "hidden": []}
+        self.rebuild()
+
+    def on_key(self, _c, keyval, _code, _state):
+        if keyval == Gdk.KEY_Escape:
+            self.finish(save=False)
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.finish(save=True)
+            return True
+        return False
+
+    def on_backdrop_click(self, gesture, _n, x, y):
+        picked = self.win.pick(x, y, Gtk.PickFlags.DEFAULT)
+        w = picked
+        while w is not None:
+            if w in (self.strip, self.cardw):
+                return
+            w = w.get_parent()
+        self.finish(save=True)
+
+    def finish(self, save):
+        if save:
+            self.bar["layout"] = {k: list(v) for k, v in self.layout.items()}
+            BAR.save(self.bar)
+            BAR.apply(self.bar)
+        self.quit()
+
+
+if __name__ == "__main__":
+    sys.exit(Editor().run([]))

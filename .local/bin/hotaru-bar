@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""hotaru-bar: the waybar settings of Hotaru 蛍 (theme, position, size, item order).
+
+    hotaru-bar apply     write the bar files from ~/.config/hotaru/desktop.json, reload waybar
+    hotaru-bar edit      edit mode: wiggle the items and drag them around (hotaru-bar-edit)
+
+Settings live under "bar" in ~/.config/hotaru/desktop.json (Hotaru Settings > Bar and
+the edit mode write them). Generated, do not edit by hand:
+    ~/.config/waybar/bar.jsonc    position, size, margins, item order, vertical formats
+    ~/.config/waybar/theme.css    the bar theme (islands, capsule, strip, glass...)
+config.jsonc includes bar.jsonc; waybar lets the main file win, so these keys must not
+be set there. Right-click on empty space in the bar opens the edit mode (the invisible
+custom/space items that fill the gaps).
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+DESKTOP = HOME / ".config" / "hotaru" / "desktop.json"
+WAYBAR = HOME / ".config" / "waybar"
+SWAYNC = HOME / ".config" / "swaync" / "config.json"
+BIN = HOME / ".local" / "bin"
+
+# ── items ───────────────────────────────────────────────────────────────
+# waybar module -> (name, glyph) for the edit mode
+MODULES = {
+    "custom/launcher":      ("Launcher", "蛍"),
+    "hyprland/workspaces":  ("Workspaces", "󰍹"),
+    "hyprland/window":      ("Window title", "󰖯"),
+    "clock":                ("Clock", "󰥔"),
+    "mpris":                ("Media", "󰎆"),
+    "custom/recording":     ("Recording", "󰑋"),
+    "group/sensors":        ("Temperatures", "󰔏"),
+    "group/system":         ("System", "󰕾"),
+    "custom/updates":       ("Updates", "󰚰"),
+    "tray":                 ("Tray", "󰀻"),
+    "custom/notifications": ("Notifications", "󰂚"),
+    "custom/power":         ("Power", "⏻"),
+}
+SECTIONS = ("left", "center", "right")
+DEFAULT_LAYOUT = {
+    "left":   ["custom/launcher", "hyprland/workspaces", "hyprland/window"],
+    "center": ["clock", "mpris"],
+    "right":  ["custom/recording", "group/sensors", "group/system", "custom/updates",
+               "tray", "custom/notifications", "custom/power"],
+}
+POSITIONS = {"top": "Top", "bottom": "Bottom", "left": "Left", "right": "Right"}
+
+# ── themes ──────────────────────────────────────────────────────────────
+ISLANDS = ("#custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, "
+           "#tray, #custom-notifications, #custom-power")
+FLAT = (f"{ISLANDS} {{ background: transparent; border-color: transparent; }}\n"
+        # no visible islands -> every item gets the same gap: 10px padding on each side
+        # plus the bar's 8px spacing, also between the items inside the groups
+        f"{ISLANDS} {{ padding: 0 10px; }}\n"
+        "#sensors, #system { padding: 0; }\n"
+        "#temperature, #pulseaudio, #backlight, #bluetooth, #network, #battery "
+        "{ padding: 0 10px; margin-right: 8px; }\n"
+        "#temperature.gpu, #network { margin-right: 0; }\n"
+        "#workspaces { padding: 0 4px; }\n"
+        "#tray.empty { padding: 0; margin: 0 -4px; }\n")   # empty tray: cancel its 8px gap
+GLASS_EDGE = "border: 1px solid alpha(@text, 0.09); box-shadow: inset 0 1px alpha(@text, 0.06);"
+# name: (label, floating?, css). {inner} is the side of the bar facing the windows.
+BAR_THEMES = {
+    "islands": ("Islands (solid)", True, ""),
+    "glass-islands": ("Glass islands", True,
+                      f"{ISLANDS} {{ background: alpha(@base, 0.50); {GLASS_EDGE} }}\n"),
+    "capsule": ("Capsule (one floating bar)", True,
+                "window#waybar { background: @mantle; border: 1px solid @surface; border-radius: 14px; }\n"
+                + FLAT),
+    "glass-capsule": ("Glass capsule", True,
+                      f"window#waybar {{ background: alpha(@base, 0.50); {GLASS_EDGE} border-radius: 14px; }}\n"
+                      + FLAT),
+    "strip": ("Strip (full width, solid)", False,
+              "window#waybar { background: @mantle; border-{inner}: 1px solid @surface; }\n"
+              + FLAT.replace("border-color: transparent;", "border-color: transparent; border-radius: 8px;")),
+    "glass-strip": ("Glass strip (full width)", False,
+                    "window#waybar { background: alpha(@base, 0.55); border-{inner}: 1px solid alpha(@text, 0.08); }\n"
+                    + FLAT),
+    "minimal": ("Minimal (text only)", True, FLAT),
+}
+BAR_DEFAULT = {"theme": "islands", "position": "top", "height": 38, "gap": 8}
+
+# a bar on the left or right: items stack, so paddings turn sideways and the long
+# text items (title, media) are turned on their side
+VERTICAL_CSS = (
+    f"{ISLANDS} {{ padding: 10px 0; }}\n"
+    "#sensors, #system { padding: 4px 0; }\n"
+    "#temperature, #pulseaudio, #backlight, #bluetooth, #network, #battery "
+    "{ padding: 6px 0; margin: 0; }\n"
+    "#workspaces { padding: 4px 0; }\n"
+    "#workspaces button { margin: 1px 6px; padding: 6px 0; }\n"
+    "#workspaces button.active { padding: 14px 0; }\n"
+    "#clock { font-size: 13px; }\n"
+    "#custom-recording, #custom-updates { padding: 6px 0; }\n"
+    "#tray { padding: 10px 0; }\n"
+    "#tray.empty { padding: 0; margin: -4px 0; }\n"
+)
+
+
+def load():
+    try:
+        desk = json.loads(DESKTOP.read_text())
+    except (OSError, ValueError):
+        desk = {}
+    return desk, {**BAR_DEFAULT, **desk.get("bar", {})}
+
+
+def save(bar):
+    desk, _ = load()
+    desk["bar"] = bar
+    DESKTOP.parent.mkdir(parents=True, exist_ok=True)
+    DESKTOP.write_text(json.dumps(desk, indent=2) + "\n")
+
+
+def layout_of(bar):
+    """The item order, cleaned: known items only, each once; new items land where the
+    default puts them, unless the user hid them."""
+    lay = bar.get("layout") or {}
+    out = {s: [m for m in lay.get(s, []) if m in MODULES] for s in SECTIONS}
+    out["hidden"] = [m for m in lay.get("hidden", []) if m in MODULES]
+    seen = set()
+    for s in (*SECTIONS, "hidden"):
+        out[s] = [m for m in out[s] if not (m in seen or seen.add(m))]
+    for s in SECTIONS:
+        for m in DEFAULT_LAYOUT[s]:
+            if m not in seen:
+                out[s].append(m)
+                seen.add(m)
+    return out
+
+
+def vertical(bar):
+    return bar.get("position") in ("left", "right")
+
+
+def bar_jsonc(bar):
+    label, floating, _ = BAR_THEMES.get(bar["theme"], BAR_THEMES["islands"])
+    pos = bar["position"] if bar["position"] in POSITIONS else "top"
+    gap = bar["gap"] if floating else 0
+    vert = vertical(bar)
+    lay = layout_of(bar)
+    # margins: `gap` on the screen edge the bar sits on, 14px at its two ends when floating
+    margins = {"top": 0, "bottom": 0, "left": 0, "right": 0}
+    margins[pos] = gap
+    ends = ("top", "bottom") if vert else ("left", "right")
+    for e in ends:
+        margins[e] = 14 if floating else 0
+    # invisible spacers fill the empty space; right-click there opens the edit mode
+    cfg = {
+        "position": pos,
+        "height": 0 if vert else bar["height"],
+        "width": bar["height"] if vert else 0,
+        **{f"margin-{k}": v for k, v in margins.items()},
+        "modules-left": lay["left"] + ["custom/space#a"],
+        "modules-center": lay["center"],
+        "modules-right": ["custom/space#b"] + lay["right"],
+        "clock": {"format": "{:%H\n%M}" if vert else "{:%H:%M}", "justify": "center"},
+        "hyprland/window": {"max-length": 30 if vert else 48, "rotate": 90 if vert else 0},
+        "mpris": {"max-length": 30 if vert else 42, "rotate": 90 if vert else 0},
+    }
+    head = ("// generated by hotaru-bar from ~/.config/hotaru/desktop.json; change it in\n"
+            "// Hotaru Settings > Bar or by right-clicking empty space in the bar\n")
+    return head + json.dumps(cfg, indent=4, ensure_ascii=False) + "\n"
+
+
+def apply(bar=None, reload=True):
+    if bar is None:
+        _, bar = load()
+    bar = {**BAR_DEFAULT, **bar}
+    label, floating, css = BAR_THEMES.get(bar["theme"], BAR_THEMES["islands"])
+    inner = {"top": "bottom", "bottom": "top", "left": "right", "right": "left"}.get(
+        bar["position"], "bottom")
+    (WAYBAR / "bar.jsonc").write_text(bar_jsonc(bar))
+    (WAYBAR / "theme.css").write_text(
+        f"/* {label}: written by hotaru-bar (Hotaru Settings > Bar) */\n"
+        + css.replace("{inner}", inner)
+        + (VERTICAL_CSS if vertical(bar) else ""))
+    # notifications follow a top or bottom bar; next to a side bar they stay at the top
+    try:
+        sw = json.loads(SWAYNC.read_text())
+        sw["positionY"] = "bottom" if bar["position"] == "bottom" else "top"
+        SWAYNC.write_text(json.dumps(sw, indent=2) + "\n")
+        if reload:
+            subprocess.run(["swaync-client", "--reload-config"], capture_output=True)
+    except (OSError, ValueError):
+        pass
+    if reload:
+        subprocess.run(["pkill", "-USR2", "-x", "waybar"])   # reload config + style
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "apply"
+    if cmd == "apply":
+        apply()
+    elif cmd == "edit":
+        os.execv(str(BIN / "hotaru-bar-edit"), [str(BIN / "hotaru-bar-edit")])
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

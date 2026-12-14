@@ -123,3 +123,6 @@ window#waybar.empty #window { background: transparent; border-color: transparent
 #custom-updates.updates { color: @ember; }
 #custom-updates.reboot { color: @gold; }
 #custom-updates.checking, #custom-updates.updating { color: @subtext; }
+
+/* invisible spacers over the empty space: right-click opens the bar's edit mode */
+#custom-space { background: transparent; border: none; padding: 0; margin: 0; min-width: 0; }

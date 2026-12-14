@@ -14,7 +14,8 @@ hl.on("hyprland.start", function()
     -- Shell
     hl.exec_cmd("awww-daemon")
     hl.exec_cmd(S .. "wallpaper.sh restore")
-    hl.exec_cmd("waybar")
+    -- hotaru-bar writes waybar/bar.jsonc (position, item order) from desktop.json first
+    hl.exec_cmd("sh -c '\"$HOME\"/.local/bin/hotaru-bar apply; exec waybar'")
     hl.exec_cmd("swaync")
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-flyout --daemon")   -- bar flyouts
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-gamemode")          -- performance profile while gaming

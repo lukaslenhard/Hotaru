@@ -99,6 +99,7 @@ local glass_layers = {
     { ns = "hotaru-widgets",             ignore = 0.10 },   -- desktop widgets (hotaru-widgets)
     { ns = "hotaru-keys",                ignore = 0.0  },   -- shortcut sheet, SUPER+H (hotaru-keys)
     { ns = "hotaru-wallpaper",           ignore = 0.0  },   -- wallpaper picker, SUPER+SHIFT+W (hotaru-wallpaper)
+    { ns = "hotaru-bar-edit",            ignore = 0.10 },   -- bar edit mode, right-click the bar (hotaru-bar-edit)
 }
 for _, l in ipairs(glass_layers) do
     hl.layer_rule({
@@ -126,6 +127,12 @@ hl.layer_rule({
 hl.layer_rule({
     name  = "wallpaper-anim",
     match = { namespace = "^hotaru-wallpaper$" },
+    animation = "fade",
+})
+
+hl.layer_rule({
+    name  = "bar-edit-anim",
+    match = { namespace = "^hotaru-bar-edit$" },
     animation = "fade",
 })
 
