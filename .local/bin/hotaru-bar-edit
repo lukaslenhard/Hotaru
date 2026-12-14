@@ -624,7 +624,10 @@ class Editor(Gtk.Application):
         if key == self.bar["position"]:
             return
         self.bar["position"] = key
-        self.win.set_visible(False)        # out of the way while the bar moves
+        # out of the way while the bar moves: empty and see-through, but still mapped
+        # (hiding a layer surface and showing it again can land it elsewhere)
+        self.win.remove_css_class("edit")
+        self.win.set_child(None)
         BAR.apply({**self.bar, "layout": {k: list(v) for k, v in self.layout.items()}})
         GLib.timeout_add(700, self.after_move)
 
@@ -633,8 +636,8 @@ class Editor(Gtk.Application):
         self.real = self.real_bar_geometry()
         self.backdrop = self.snapshot_real_bar()
         self.bd_prov.load_from_string(self.backdrop_css())
+        self.win.add_css_class("edit")
         self.build()
-        self.win.set_visible(True)
         return False
 
     def on_reset(self, *_):
