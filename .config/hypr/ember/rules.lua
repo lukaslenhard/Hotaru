@@ -99,7 +99,7 @@ local glass_layers = {
     { ns = "hotaru-widgets",             ignore = 0.10 },   -- desktop widgets (hotaru-widgets)
     { ns = "hotaru-keys",                ignore = 0.0  },   -- shortcut sheet, SUPER+H (hotaru-keys)
     { ns = "hotaru-wallpaper",           ignore = 0.0  },   -- wallpaper picker, SUPER+SHIFT+W (hotaru-wallpaper)
-    { ns = "hotaru-bar-edit",            ignore = 0.10 },   -- bar edit mode, right-click the bar (hotaru-bar-edit)
+    { ns = "hotaru-bar-edit",            ignore = 0.50 },   -- bar edit mode: glass on the bar copy + card only, not the dimmed screen
 }
 for _, l in ipairs(glass_layers) do
     hl.layer_rule({
