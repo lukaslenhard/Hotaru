@@ -155,6 +155,10 @@ def bar_jsonc(bar):
         "height": 0 if vert else bar["height"],
         "width": bar["height"] if vert else 0,
         **{f"margin-{k}": v for k, v in margins.items()},
+        # the left and right sections grow over the empty space, so the spacers can
+        # stretch (a module's own "expand" alone does nothing)
+        "expand-left": True,
+        "expand-right": True,
         "modules-left": lay["left"] + ["custom/space#a"],
         "modules-center": lay["center"],
         "modules-right": ["custom/space#b"] + lay["right"],

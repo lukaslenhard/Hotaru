@@ -8,6 +8,8 @@
     "margin-bottom": 0,
     "margin-left": 0,
     "margin-right": 0,
+    "expand-left": true,
+    "expand-right": true,
     "modules-left": [
         "custom/launcher",
         "hyprland/workspaces",
@@ -19,7 +21,6 @@
     ],
     "modules-right": [
         "custom/space#b",
-        "mpris",
         "custom/recording",
         "group/sensors",
         "tray",
