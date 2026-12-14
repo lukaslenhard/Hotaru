@@ -169,10 +169,22 @@ def border_lua(style):
             f"inactive_border = {inactive} }} }} }})\n")
 
 
+GLASS_TINT_DEFAULT = 0.18   # matches decoration.blur.acrylic.tint in ember/look.lua
+
+
+def tint_lua(alpha):
+    """Liquid glass tint: the palette's base colour, so it follows the wallpaper."""
+    return ('local C = require("ember.colors")\n'
+            f"hl.config({{ decoration = {{ blur = {{ acrylic = {{ "
+            f"tint = C.rgba(C.base, {round(alpha, 2)}) }} }} }} }})\n")
+
+
 def write_user_lua(desk):
     parts = [GENERATED]
     if desk.get("border_style") in BORDER_STYLES:
         parts.append(border_lua(desk["border_style"]))
+    if "glass_tint" in desk:
+        parts.append(tint_lua(desk["glass_tint"]))
     hypr = desk.get("hypr", {})
     if hypr:
         parts.append("hl.config(" + lua_table(nest(hypr)) + ")\n")
@@ -466,6 +478,7 @@ class HotaruWindow(Adw.ApplicationWindow):
     def reset_hypr(self, keys, page):
         if page == "windows":
             self.desk.pop("border_style", None)
+            self.desk.pop("glass_tint", None)
         hypr = self.desk.get("hypr", {})
         for k in keys:
             hypr.pop(k, None)
@@ -672,6 +685,7 @@ class HotaruWindow(Adw.ApplicationWindow):
         self.row_preset.set_sensitive(not wall)
         self.color_button.set_sensitive(bool(self.settings.get("accent")))
         self.row_app_glass.set_sensitive(self.settings["glass"])
+        self.row_launcher_glass.set_sensitive(self.settings["glass"])
 
     # ── pages ────────────────────────────────────────────────────────────
     def page_appearance(self):
@@ -779,6 +793,14 @@ class HotaruWindow(Adw.ApplicationWindow):
         self.row_app_glass.connect("notify::value", lambda r, _: self.set(
             "app_glass", round(r.get_value(), 2)))
         gs.add(self.row_app_glass)
+        self.row_launcher_glass = Adw.SwitchRow(
+            title="Liquid glass launcher",
+            subtitle="The glass edge on the launcher, run and window switcher. Turn off to "
+                     "close them by clicking outside (Esc and Super+Space always work)")
+        self.row_launcher_glass.set_active(bool(self.settings.get("launcher_glass", True)))
+        self.row_launcher_glass.connect("notify::active", lambda r, _: self.set(
+            "launcher_glass", r.get_active()))
+        gs.add(self.row_launcher_glass)
         page.add(gs)
         return page
 
@@ -1021,6 +1043,20 @@ class HotaruWindow(Adw.ApplicationWindow):
         g.add(self.h_spin(v, "decoration.blur.acrylic.clarity", "See-through", 0.0, 1.0, 0.05, 2,
                           subtitle="0 is frosted, higher shows a sharp, clear backdrop "
                                    "like real glass"))
+        tint = Adw.SpinRow.new_with_range(0.0, 1.0, 0.02)
+        tint.set_title("Tint")
+        tint.set_subtitle("A wash of the palette's darkest colour over the glass")
+        tint.set_digits(2)
+        tint.set_value(float(self.desk.get("glass_tint", GLASS_TINT_DEFAULT)))
+
+        def on_tint(w, _):
+            if self._loading:
+                return
+            self.desk["glass_tint"] = round(w.get_value(), 2)
+            sh("hyprctl", "eval", tint_lua(self.desk["glass_tint"]))
+            self.save_desk()
+        tint.connect("notify::value", on_tint)
+        g.add(tint)
         page.add(g)
         page.add(self.reset_button(self.WINDOW_KEYS, "windows"))
         return page

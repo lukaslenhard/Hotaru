@@ -15,9 +15,8 @@ configuration {
     me-select-entry:     "";
     me-accept-entry:     "MousePrimary";
     window-format:       "{w}  {c}  {t}";
-    /* rofi sizes its Wayland surface to the whole monitor when click-to-exit is on,
-       so the liquid glass rim (Hyprland acrylic shader) landed on the screen edges.
-       Off, the surface hugs the panel and gets the lens rim; Esc or SUPER+Space closes. */
-    click-to-exit:       false;
 }
+/* click-to-exit, from Hotaru Settings > Appearance > Liquid glass launcher
+   (written by hotaru-theme) */
+@import "options.rasi"
 @theme "ember"
