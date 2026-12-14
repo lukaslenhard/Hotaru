@@ -89,7 +89,10 @@ def app_icon(cls):
     for name in (cls, cls.lower(), cls.split(".")[-1].lower()):
         if not name:
             continue
-        info = Gio.DesktopAppInfo.new(f"{name}.desktop")
+        try:
+            info = Gio.DesktopAppInfo.new(f"{name}.desktop")
+        except TypeError:   # no such desktop file: PyGObject raises instead of returning None
+            info = None
         if info and info.get_icon():
             return info.get_icon()
         if theme.has_icon(name):
@@ -168,7 +171,7 @@ class Overview(Gtk.ApplicationWindow):
         grid = Gtk.Grid(column_spacing=24, row_spacing=22, halign=Gtk.Align.CENTER)
         for i, wid in enumerate(ids + [new_id]):
             grid.attach(self.card(wid, wid == new_id, wid == current, card_w, card_h, k,
-                                  [c for c in clients if c["workspace"]["id"] == wid], active),
+                                  [c for c in clients if c["workspace"].get("id") == wid], active),
                         i % cols, i // cols, 1, 1)
 
         head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, halign=Gtk.Align.CENTER)

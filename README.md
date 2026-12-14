@@ -24,11 +24,19 @@ wallpaper and the whole desktop recolours itself.
 
 ## Screenshots
 
-| Terminal greeting | Launcher |
+| Launcher | Terminal greeting |
 |---|---|
-| ![Terminal with hotaru-fetch](.github/screenshots/terminal.jpg) | ![Rofi launcher](.github/screenshots/launcher.jpg) |
-| **Hotaru Settings** | |
-| ![Hotaru Settings app](.github/screenshots/settings.jpg) | |
+| ![Launcher with apps, calculator, emoji and web tabs](.github/screenshots/launcher.jpg) | ![Terminal with hotaru-fetch](.github/screenshots/terminal.jpg) |
+| **Wallpaper picker** | **Workspace overview** |
+| ![3D cover-flow wallpaper picker on the folder view](.github/screenshots/wallpaper-picker.jpg) | ![Workspace overview](.github/screenshots/overview.jpg) |
+| **Sound flyout** | **Shortcut sheet** (`Super + H`) |
+| ![Sound flyout with outputs, inputs and per-app volume](.github/screenshots/flyout-sound.jpg) | ![All shortcuts on one screen](.github/screenshots/shortcuts.jpg) |
+| **Hotaru Settings: Appearance** | **Hotaru Settings: Displays** |
+| ![Hotaru Settings, Appearance page](.github/screenshots/settings.jpg) | ![Display arrangement, refresh rate and HDR](.github/screenshots/settings-displays.jpg) |
+| **Hotaru Settings: Terminal** | **Hotaru Settings: Shortcuts** |
+| ![One terminal look for every terminal](.github/screenshots/settings-terminal.jpg) | ![Changeable shortcuts](.github/screenshots/settings-shortcuts.jpg) |
+| **Hotaru Hello** | |
+| ![Hotaru Hello welcome app](.github/screenshots/hello.jpg) | |
 
 ## Features
 
