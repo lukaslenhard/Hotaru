@@ -414,6 +414,13 @@ class HotaruWindow(Adw.ApplicationWindow):
                 self.desk["bar"] = on_disk
             else:
                 self.desk.pop("bar", None)
+            # so does the dock with its pinned apps (dragged around in the dock)
+            try:
+                pinned = (json.loads(DESKTOP.read_text()).get("dock") or {}).get("pinned")
+            except (OSError, ValueError):
+                pinned = None
+            if pinned is not None:
+                self.desk.setdefault("dock", {})["pinned"] = pinned
             DESKTOP.parent.mkdir(parents=True, exist_ok=True)
             DESKTOP.write_text(json.dumps(self.desk, indent=2) + "\n")
             write_user_lua(self.desk)
@@ -2190,6 +2197,21 @@ class HotaruWindow(Adw.ApplicationWindow):
         g.add(self.d_switch("widgets.system", True, "System stats", "CPU, memory, disk, battery"))
         g.add(self.d_combo("widgets.position", "right", "Position",
                            [("right", "Right"), ("left", "Left")]))
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Dock",
+                                 description="Apps at the bottom of the screen. Drag icons to reorder them, "
+                                             "drag one up out of the dock to remove it; right-click for more.")
+        g.add(self.d_switch("dock.enabled", True, "Show the dock"))
+        g.add(self.d_spin("dock.size", 50, "Icon size", 28, 96, 2))
+        g.add(self.d_switch("dock.magnify", True, "Magnification", "Icons grow under the pointer"))
+        g.add(self.d_combo("dock.zoom", 1.8, "Magnified size",
+                           [(1.4, "Small"), (1.8, "Medium"), (2.2, "Large")]))
+        g.add(self.d_switch("dock.autohide", False, "Hide automatically",
+                            "Slides away; move the pointer to the bottom edge to bring it back"))
+        g.add(self.d_combo("dock.monitor", "", "Screen", [("", "Largest screen")] + [
+            (m.get("name"), f'{m.get("name")}  ·  {m.get("width")}×{m.get("height")}')
+            for m in self.desk_monitors()]))
         page.add(g)
 
         g = Adw.PreferencesGroup(title="Desktop icons",

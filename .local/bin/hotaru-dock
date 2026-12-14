@@ -1,0 +1,918 @@
+#!/usr/bin/env python3
+"""hotaru-dock 蛍: an app dock at the bottom of the screen.
+
+Pinned apps, then the running ones, then the trash. Icons grow under the pointer
+and the dock widens around it; the app's name floats above the icon. A dot marks
+running apps, an app being started bounces until its window shows up.
+
+    click         start the app, or bring its window up (again: its next window)
+    middle-click  a new window
+    right-click   its windows, Keep in Dock / Remove from Dock, Quit
+    drag          reorder; drag up out of the dock and let go to remove it
+    drop files    on an app: open them with it; on the trash: move them there
+
+Settings: "dock" in ~/.config/hotaru/desktop.json (Hotaru Settings > Desktop):
+    enabled, size (icon px), magnify, zoom (largest size, x the icon size),
+    autohide, monitor (connector, "" = the largest), pinned (desktop file ids;
+    "::apps" is the app launcher)
+"""
+import os
+import sys
+
+os.environ.setdefault("GDK_WAYLAND_DISABLE", "ext_background_effect_manager_v1")
+_LS = "/usr/lib/libgtk4-layer-shell.so"
+if os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):
+    os.environ["LD_PRELOAD"] = f"{_LS} {os.environ.get('LD_PRELOAD', '')}".strip()
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+import json  # noqa: E402
+import math  # noqa: E402
+import socket  # noqa: E402
+import subprocess  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import cairo  # noqa: E402
+import gi  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gsk", "4.0")
+gi.require_version("Graphene", "1.0")
+gi.require_version("Pango", "1.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
+from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+
+# the layer-shell preload is for us only, not for the apps the dock starts (it is
+# loaded by now; GDK_WAYLAND_DISABLE is still needed when GTK opens the display, so
+# that one is only left out of the launch environment)
+os.environ.pop("LD_PRELOAD", None)
+
+HOME = Path.home()
+BIN = HOME / ".local" / "bin"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
+PALETTE = CACHE / "hotaru" / "palette.json"
+DESKTOP = HOME / ".config" / "hotaru" / "desktop.json"
+HYPR = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "hypr" / \
+    os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+APPS, TRASH, SEP = "::apps", "::trash", "::sep"
+DEFAULTS = {"enabled": True, "size": 50, "magnify": True, "zoom": 1.8, "autohide": False,
+            "monitor": "", "pinned": None}
+MARGIN = 6                 # between the dock and the screen edge
+LABEL_ROOM = 46            # above the largest icon, for the name bubble
+
+
+def config():
+    try:
+        desk = json.loads(DESKTOP.read_text())
+    except (OSError, ValueError):
+        desk = {}
+    c = {**DEFAULTS, **(desk.get("dock") or {})}
+    c["size"] = int(min(96, max(28, c["size"])))
+    c["zoom"] = float(min(2.5, max(1.0, c["zoom"])))
+    if c["pinned"] is None:
+        c["pinned"] = default_pinned(desk)
+    return c
+
+
+def save_pinned(pinned):
+    try:
+        desk = json.loads(DESKTOP.read_text())
+    except (OSError, ValueError):
+        desk = {}
+    desk.setdefault("dock", {})["pinned"] = pinned
+    tmp = DESKTOP.with_suffix(".tmp")
+    tmp.write_text(json.dumps(desk, indent=2, ensure_ascii=False) + "\n")
+    tmp.replace(DESKTOP)
+
+
+def default_pinned(desk):
+    """Launcher, files, browser, terminal, settings: those that are installed."""
+    out = [APPS]
+    ids = {a.get_id() for a in Gio.AppInfo.get_all() if a.get_id()}
+    try:    # xdg-mime knows the file manager the desktop set; GIO may pick another app
+        fm_id = subprocess.run(["xdg-mime", "query", "default", "inode/directory"],
+                               capture_output=True, text=True, timeout=3).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        fm_id = ""
+    try:
+        fm = Gio.DesktopAppInfo.new(fm_id) if fm_id else None
+    except TypeError:
+        fm = None
+    for fid in ("org.gnome.Nautilus.desktop", "org.kde.dolphin.desktop", "thunar.desktop",
+                "nemo.desktop", "pcmanfm.desktop"):
+        if fm:
+            break
+        try:
+            fm = Gio.DesktopAppInfo.new(fid)
+        except TypeError:
+            fm = None
+    web = Gio.AppInfo.get_default_for_type("x-scheme-handler/https", False)
+    term = (desk.get("terminal") or {}).get("default", "")
+    term_id = next((i for i in ids if term and i.lower().startswith(term.lower())), None)
+    for i in (fm and fm.get_id(), web and web.get_id(), term_id, "hotaru-settings.desktop"):
+        if i and i in ids and i not in out:
+            out.append(i)
+    return out
+
+
+def palette():
+    p = {"base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "text": "e6dfcb",
+         "subtext": "8a8372", "ember": "d0a06a"}
+    try:
+        p.update(json.loads(PALETTE.read_text()))
+    except (OSError, ValueError):
+        pass
+    return p
+
+
+def rgba(hexstr, alpha=1.0):
+    c = Gdk.RGBA()
+    c.parse("#" + hexstr.lstrip("#"))
+    c.alpha = alpha
+    return c
+
+
+def rrect(x, y, w, h, r):
+    rr = Gsk.RoundedRect()
+    rr.init_from_rect(Graphene.Rect().init(x, y, w, h), r)
+    return rr
+
+
+# ── Hyprland ────────────────────────────────────────────────────────────
+def hypr_request(cmd):
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(2)
+        s.connect(str(HYPR / ".socket.sock"))
+        s.sendall(cmd.encode())
+        data = b""
+        while chunk := s.recv(65536):
+            data += chunk
+        s.close()
+        return data.decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def clients():
+    try:
+        return [c for c in json.loads(hypr_request("j/clients") or "[]")
+                if c.get("mapped", True) and not c.get("hidden") and c.get("class")]
+    except ValueError:
+        return []
+
+
+def active_address():
+    try:
+        return json.loads(hypr_request("j/activewindow") or "{}").get("address")
+    except ValueError:
+        return None
+
+
+def dispatch(lua):
+    subprocess.Popen(["hyprctl", "dispatch", lua], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+class AppIndex:
+    """Window class -> desktop file."""
+
+    def __init__(self):
+        self.by = {}
+        for a in Gio.AppInfo.get_all():
+            if not isinstance(a, Gio.DesktopAppInfo) or not a.get_id():
+                continue
+            keys = [a.get_startup_wm_class(), a.get_id()[:-8] if a.get_id().endswith(".desktop") else a.get_id(),
+                    os.path.basename(a.get_executable() or "")]
+            for k in keys:
+                if k:
+                    self.by.setdefault(k.lower(), a)
+            # reverse-DNS ids: org.kde.dolphin -> dolphin
+            tail = a.get_id().rsplit(".desktop", 1)[0].split(".")[-1].lower()
+            self.by.setdefault(tail, a)
+
+    def find(self, cls):
+        c = cls.lower()
+        return self.by.get(c) or self.by.get(c.split(".")[-1]) or self.by.get(c.replace(" ", "-"))
+
+
+class Item:
+    def __init__(self, key, name, gicon, info=None, pinned=False):
+        self.key, self.name, self.gicon, self.info, self.pinned = key, name, gicon, info, pinned
+        self.windows = []
+        self.bounce = None          # start time of a launch bounce
+        self.paintable = None
+        self.x = self.w = self.s = 0.0   # laid out each frame
+
+    @property
+    def running(self):
+        return bool(self.windows)
+
+
+def item_for(key, index):
+    if key == APPS:
+        return Item(APPS, "Apps", Gio.ThemedIcon.new_from_names(
+            ["applications-all", "view-grid", "start-here"]), pinned=True)
+    if key == TRASH:
+        return Item(TRASH, "Trash", Gio.ThemedIcon.new("user-trash"))
+    if key == SEP:
+        return Item(SEP, "", None)
+    try:
+        info = Gio.DesktopAppInfo.new(key)
+    except TypeError:
+        info = None
+    if info is None:
+        return None
+    return Item(key, info.get_display_name() or info.get_name(),
+                info.get_icon() or Gio.ThemedIcon.new("application-x-executable"), info, pinned=True)
+
+
+# ── the dock ────────────────────────────────────────────────────────────
+class Dock(Gtk.Widget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.cfg = config()
+        self.pal = palette()
+        self.index = AppIndex()
+        self.items = []
+        self.mx, self.my = -1.0, -1.0
+        self.inside = False
+        self.zoom = 0.0              # 0 = flat, 1 = fully magnified
+        self.hide = 0.0              # autohide: 0 = shown, 1 = hidden
+        self.hide_target = 0.0
+        self.hide_timer = 0
+        self.tick_id = 0
+        self.last = time.monotonic()
+        self.press = None            # (item, x, y) of a press that may become a drag
+        self.drag = None             # the item being dragged
+        self.drag_out = False        # dragged up out of the dock: let go to remove
+        self.menu = None
+        self.region = None
+        self.bg = (0, 0, 0, 0)
+
+        motion = Gtk.EventControllerMotion()
+        motion.connect("enter", self.on_motion)
+        motion.connect("motion", self.on_motion)
+        motion.connect("leave", self.on_leave)
+        self.add_controller(motion)
+        click = Gtk.GestureClick(button=0)
+        click.connect("pressed", self.on_press)
+        click.connect("released", self.on_release)
+        self.add_controller(click)
+        drag = Gtk.GestureDrag(button=1)
+        drag.connect("drag-update", self.on_drag)
+        drag.connect("drag-end", self.on_drag_end)
+        self.add_controller(drag)
+        drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        drop.connect("motion", self.on_drop_motion)
+        drop.connect("leave", lambda *_: self.on_leave())
+        drop.connect("drop", self.on_drop)
+        self.add_controller(drop)
+        self.actions()
+        self.rebuild()
+
+    # ── items ────────────────────────────────────────────────────────────
+    def rebuild(self, wins=None):
+        wins = clients() if wins is None else wins
+        old = {i.key: i for i in self.items}
+        items = []
+        for key in self.cfg["pinned"]:
+            it = old.get(key) or item_for(key, self.index)
+            if it:
+                it.pinned, it.windows = True, []
+                items.append(it)
+        by_key = {i.key: i for i in items}
+        for c in sorted(wins, key=lambda c: c.get("pid", 0)):
+            info = self.index.find(c["class"]) or self.index.find(c.get("initialClass", ""))
+            key = info.get_id() if info else "class:" + c["class"]
+            it = by_key.get(key)
+            if it is None:
+                it = old.get(key)
+                if it is None:
+                    it = Item(key, info.get_display_name() if info else c["class"],
+                              (info.get_icon() if info else None) or Gio.ThemedIcon.new_from_names(
+                                  [c["class"], c["class"].lower(), "application-x-executable"]), info)
+                it.pinned, it.windows = False, []
+                items.append(it)
+                by_key[key] = it
+            it.windows.append(c)
+        for it in items:
+            if it.bounce and it.windows:
+                it.bounce = -it.bounce       # stop after this hop
+        trash = old.get(TRASH) or item_for(TRASH, self.index)
+        trash.gicon = Gio.ThemedIcon.new("user-trash-full" if self.trash_full() else "user-trash")
+        trash.paintable = None
+        items += [old.get(SEP) or item_for(SEP, self.index), trash]
+        self.items = items
+        self.queue_resize()
+        self.kick()
+
+    @staticmethod
+    def trash_full():
+        try:
+            return Gio.File.new_for_uri("trash:///").query_info(
+                "trash::item-count", Gio.FileQueryInfoFlags.NONE, None).get_attribute_uint32("trash::item-count") > 0
+        except GLib.Error:
+            return False
+
+    def apply_config(self, cfg):
+        self.cfg = cfg
+        for it in self.items:
+            it.paintable = None
+        self.rebuild()
+        self.win.apply_layer()
+
+    # ── geometry ─────────────────────────────────────────────────────────
+    @property
+    def S(self):
+        return self.cfg["size"]
+
+    def metrics(self):
+        S = self.S
+        gap = max(3.0, round(S * 0.09))
+        pad = round(S * 0.16)
+        top, bottom = round(S * 0.14), round(S * 0.2)
+        return S, gap, pad, top, bottom, top + S + bottom
+
+    def zoom_max(self):
+        return self.cfg["zoom"] if self.cfg["magnify"] else 1.0
+
+    def window_height(self):
+        S, *_, H0 = self.metrics()
+        return int(MARGIN + H0 + S * (max(self.zoom_max(), 1.55) - 1) + LABEL_ROOM)
+
+    def do_measure(self, orientation, for_size):
+        if orientation == Gtk.Orientation.VERTICAL:
+            h = self.window_height()
+            return h, h, -1, -1
+        return 0, 0, -1, -1
+
+    def layout(self):
+        """Place every item for this frame: widths grow under the pointer, and the
+        row shifts so the spot under the pointer stays put (the dock grows out to
+        both sides, like the one on a Mac)."""
+        S, gap, pad, top, bottom, H0 = self.metrics()
+        W, H = self.get_width(), self.get_height()
+        base = [gap * 2 + 1 if it.key == SEP else S for it in self.items]
+        total = sum(base) + gap * (len(base) - 1) + 2 * pad
+        x0 = (W - total) / 2 + pad
+        centers, x = [], x0
+        for b in base:
+            centers.append(x + b / 2)
+            x += b + gap
+        Z = self.zoom_max()
+        R = S * 2.7
+        k = self.zoom if self.cfg["magnify"] else 0.0
+        extra_left = 0.0
+        scales = []
+        for it, b, c in zip(self.items, base, centers):
+            if it.key == SEP or k <= 0:
+                s = 1.0
+            else:
+                d = min(abs(self.mx - c), R)
+                s = 1 + (Z - 1) * k * (math.cos(math.pi * d / R) + 1) / 2
+            scales.append(s)
+            grow = b * (s - 1)
+            left = c - b / 2
+            if self.mx >= left + b:
+                extra_left += grow
+            elif self.mx > left:
+                extra_left += grow * (self.mx - left) / b
+        x = x0 - extra_left
+        for it, b, s in zip(self.items, base, scales):
+            it.s, it.w, it.x = s, b * s, x
+            x += b * s + gap
+        left, right = x0 - extra_left - pad, x - gap + pad
+        slide = (H0 + MARGIN + 4) * self.hide
+        dock_y = H - MARGIN - H0 + slide
+        self.bg = (left, dock_y, right - left, H0)
+        return S, gap, pad, top, bottom, H0, dock_y
+
+    def item_at(self, x, y):
+        bx, by, bw, bh = self.bg
+        S = self.S
+        for it in self.items:
+            if it.key == SEP:
+                continue
+            if it.x - 2 <= x <= it.x + it.w + 2 and by - S * (it.s - 1) - 4 <= y <= by + bh:
+                return it
+        return None
+
+    def update_region(self):
+        surf = self.win.get_surface()
+        if surf is None:
+            return
+        bx, by, bw, bh = self.bg
+        H = self.get_height()
+        if self.hide > 0.98:
+            r = (int(bx), H - 3, int(bw), 3)                  # a strip at the edge wakes it
+        elif self.inside or self.zoom > 0.01 or self.drag:
+            grow = self.S * (self.zoom_max() - 1) + LABEL_ROOM
+            r = (int(bx) - 2, int(by - grow), int(bw) + 4, int(H - by + grow))
+        else:
+            r = (int(bx), int(by), int(bw), int(H - by))
+        if self.drag:
+            r = (0, 0, self.get_width(), H)
+        if r != self.region:
+            self.region = r
+            surf.set_input_region(cairo.Region(cairo.RectangleInt(*r)))
+
+    # ── drawing ──────────────────────────────────────────────────────────
+    def paintable(self, it):
+        scale = self.get_scale_factor()
+        px = int(self.S * self.zoom_max() + 0.5)
+        if it.paintable is None or it.paintable[0] != (px, scale):
+            theme = Gtk.IconTheme.get_for_display(self.get_display())
+            p = None
+            if it.gicon is not None:
+                p = theme.lookup_by_gicon(it.gicon, px, scale, Gtk.TextDirection.NONE, 0)
+            it.paintable = ((px, scale), p)
+        return it.paintable[1]
+
+    def do_snapshot(self, snap):
+        if not self.items:
+            return
+        S, gap, pad, top, bottom, H0, dock_y = self.layout()
+        self.update_region()
+        p = self.pal
+        bx, by, bw, bh = self.bg
+        radius = min(bh / 2, S * 0.36)
+        shape = rrect(bx, by, bw, bh, radius)
+        snap.append_outset_shadow(shape, Gdk.RGBA(red=0, green=0, blue=0, alpha=0.30), 0, 6, 0, 18)
+        snap.push_rounded_clip(shape)
+        snap.append_color(rgba(p["base"], 0.42), Graphene.Rect().init(bx, by, bw, bh))
+        snap.pop()
+        edge = rgba(p["text"], 0.16)
+        snap.append_border(shape, [1, 1, 1, 1], [edge, edge, edge, edge])
+
+        now = time.monotonic()
+        label = None
+        hover = None if self.drag else self.item_at(self.mx, self.my) if self.inside else None
+        for it in self.items:
+            if it.key == SEP:
+                lh = S * 0.72
+                snap.append_color(rgba(p["text"], 0.22),
+                                  Graphene.Rect().init(it.x + it.w / 2 - 0.5, by + top + (S - lh) / 2, 1, lh))
+                continue
+            size = S * it.s
+            ix, iy = it.x, by + top + S - size
+            if it.bounce:
+                t = now - abs(it.bounce)
+                hop = abs(math.sin(math.pi * t / 0.62))
+                if it.bounce < 0 and (t % 0.62) < 0.05 and t > 0.3:
+                    it.bounce = None                     # landed after its window opened
+                elif t > 10:
+                    it.bounce = None
+                else:
+                    iy -= hop * S * 0.55
+            if it is self.drag:
+                continue
+            pt = self.paintable(it)
+            if pt is not None:
+                snap.save()
+                snap.translate(Graphene.Point().init(ix, iy))
+                pt.snapshot(snap, size, size)
+                snap.restore()
+            if it.running:
+                d = max(3.0, S * 0.075)
+                cx = it.x + it.w / 2
+                dot = rrect(cx - d / 2, by + bh - bottom / 2 - d / 2, d, d, d / 2)
+                snap.push_rounded_clip(dot)
+                snap.append_color(rgba(p["text"], 0.85), Graphene.Rect().init(cx - d / 2, by + bh - bottom / 2 - d / 2, d, d))
+                snap.pop()
+            if it is hover and self.zoom > 0.4:
+                label = (it.name, it.x + it.w / 2, iy)
+
+        if self.drag is not None:
+            size = S * max(self.drag.s, 1.0)
+            pt = self.paintable(self.drag)
+            if pt is not None:
+                snap.save()
+                snap.push_opacity(0.55 if self.drag_out else 0.95)
+                snap.translate(Graphene.Point().init(self.mx - size / 2, self.my - size / 2))
+                pt.snapshot(snap, size, size)
+                snap.pop()
+                snap.restore()
+            if self.drag_out:
+                label = ("Remove", self.mx, self.my - size / 2)
+
+        if label and label[0]:
+            self.draw_label(snap, *label)
+
+    def draw_label(self, snap, text, cx, icon_top):
+        p = self.pal
+        layout = self.create_pango_layout(text)
+        layout.set_font_description(Pango.FontDescription.from_string("Noto Sans Medium 10"))
+        tw, th = layout.get_pixel_size()
+        w, h = tw + 22, th + 10
+        x = max(4, min(self.get_width() - w - 4, cx - w / 2))
+        y = max(2, icon_top - h - 10)
+        shape = rrect(x, y, w, h, 7)
+        snap.append_outset_shadow(shape, Gdk.RGBA(red=0, green=0, blue=0, alpha=0.25), 0, 2, 0, 8)
+        snap.push_rounded_clip(shape)
+        snap.append_color(rgba(p["mantle"], 0.86), Graphene.Rect().init(x, y, w, h))
+        snap.pop()
+        edge = rgba(p["text"], 0.14)
+        snap.append_border(shape, [1, 1, 1, 1], [edge, edge, edge, edge])
+        snap.save()
+        snap.translate(Graphene.Point().init(x + 11, y + 5))
+        snap.append_layout(layout, rgba(p["text"]))
+        snap.restore()
+
+    # ── animation ────────────────────────────────────────────────────────
+    def kick(self):
+        if not self.tick_id:
+            self.last = time.monotonic()
+            self.tick_id = self.add_tick_callback(self.tick)
+        self.queue_draw()
+
+    def tick(self, _w, _clock):
+        now = time.monotonic()
+        dt = min(0.05, now - self.last)
+        self.last = now
+        target = 1.0 if (self.inside or self.drag) and self.hide < 0.5 else 0.0
+        self.zoom += (target - self.zoom) * (1 - math.exp(-dt / 0.07))
+        if abs(target - self.zoom) < 0.003:
+            self.zoom = target
+        self.hide += (self.hide_target - self.hide) * (1 - math.exp(-dt / 0.09))
+        if abs(self.hide_target - self.hide) < 0.003:
+            self.hide = self.hide_target
+        self.queue_draw()
+        busy = (self.zoom != target or self.hide != self.hide_target or self.drag is not None
+                or any(it.bounce for it in self.items))
+        if not busy:
+            self.tick_id = 0
+            return False
+        return True
+
+    # ── pointer ──────────────────────────────────────────────────────────
+    def on_motion(self, _c, x, y):
+        self.mx, self.my = x, y
+        bx, by, bw, bh = self.bg
+        S = self.S
+        grow = S * (self.zoom_max() - 1) * self.zoom + 8
+        self.inside = (bx <= x <= bx + bw and by - grow <= y <= by + bh) or self.hide > 0.5
+        if self.cfg["autohide"]:
+            self.set_hidden(False)
+        self.kick()
+
+    def on_leave(self, *_):
+        if self.drag:
+            return
+        self.inside = False
+        if self.cfg["autohide"]:
+            self.set_hidden(True, delay=600)
+        self.kick()
+
+    def set_hidden(self, hidden, delay=0):
+        if self.hide_timer:
+            GLib.source_remove(self.hide_timer)
+            self.hide_timer = 0
+        if hidden and (self.menu or self.drag):
+            return
+        if hidden and delay:
+            self.hide_timer = GLib.timeout_add(delay, lambda: self.set_hidden(True) or False)
+            return
+        self.hide_target = 1.0 if hidden else 0.0
+        self.kick()
+
+    def on_press(self, g, n, x, y):
+        it = self.item_at(x, y)
+        btn = g.get_current_button()
+        self.press = (it, x, y) if btn == 1 and it else None
+        if it is None:
+            return
+        if btn == 3:
+            self.popup(it)
+        elif btn == 2:
+            self.launch(it)
+
+    def on_release(self, g, n, x, y):
+        press, self.press = self.press, None
+        if press is None or self.drag is not None or g.get_current_button() != 1:
+            return
+        it = self.item_at(x, y)
+        if it is press[0]:
+            self.activate(it)
+
+    def on_drag(self, g, dx, dy):
+        if self.press is None:
+            return
+        it, x0, y0 = self.press
+        if self.drag is None:
+            if math.hypot(dx, dy) < 7 or it.key in (TRASH, SEP):
+                return
+            self.drag = it
+        self.mx, self.my = x0 + dx, y0 + dy
+        bx, by, bw, bh = self.bg
+        self.drag_out = self.my < by - self.S * 1.3
+        if not self.drag_out:
+            # move it to where the pointer is among the other items
+            others = [i for i in self.items if i is not it]
+            trash_at = next(n for n, i in enumerate(others) if i.key == SEP)
+            pos = 0
+            for n, i in enumerate(others[:trash_at]):
+                if self.mx > i.x + i.w / 2:
+                    pos = n + 1
+            others.insert(pos, it)
+            self.items = others
+        self.kick()
+
+    def on_drag_end(self, g, dx, dy):
+        it = self.drag
+        if it is None:
+            return
+        self.drag = None
+        self.press = None
+        if self.drag_out:
+            self.drag_out = False
+            if it.pinned:
+                self.cfg["pinned"] = [k for k in self.cfg["pinned"] if k != it.key]
+                save_pinned(self.cfg["pinned"])
+        else:
+            # everything left of the dropped item (and it) is pinned, in this order
+            keys = [i.key for i in self.items if i.key not in (SEP, TRASH)]
+            idx = keys.index(it.key)
+            pinned = [k for k in keys[:idx + 1] if k == it.key or k in self.cfg["pinned"]]
+            pinned += [k for k in keys[idx + 1:] if k in self.cfg["pinned"]]
+            self.cfg["pinned"] = pinned
+            save_pinned(pinned)
+        self.rebuild()
+
+    # ── drops ────────────────────────────────────────────────────────────
+    def on_drop_motion(self, _t, x, y):
+        self.mx, self.my, self.inside = x, y, True
+        self.kick()
+        it = self.item_at(x, y)
+        if it is None or it.key in (APPS, SEP) or (it.key != TRASH and it.info is None):
+            return 0
+        return Gdk.DragAction.MOVE if it.key == TRASH else Gdk.DragAction.COPY
+
+    def on_drop(self, _t, value, x, y):
+        it = self.item_at(x, y)
+        files = value.get_files() if value else []
+        self.inside = False
+        self.kick()
+        if it is None or not files:
+            return False
+        if it.key == TRASH:
+            for f in files:
+                try:
+                    f.trash(None)
+                except GLib.Error:
+                    pass
+            GLib.timeout_add(300, lambda: self.rebuild() or False)
+            return True
+        if it.info is not None:
+            self.start(it, files)
+            return True
+        return False
+
+    # ── actions ──────────────────────────────────────────────────────────
+    def launch_ctx(self):
+        ctx = self.get_display().get_app_launch_context()
+        for k in ("LD_PRELOAD", "GDK_WAYLAND_DISABLE"):
+            ctx.unsetenv(k)
+        return ctx
+
+    def start(self, it, files=None):
+        if it.key == APPS:
+            subprocess.Popen([str(BIN / "hotaru-launcher")], start_new_session=True)
+            return
+        if it.key == TRASH:
+            Gio.AppInfo.launch_default_for_uri("trash:///", self.launch_ctx())
+            return
+        if it.info is None:
+            return
+        try:
+            it.info.launch(files or [], self.launch_ctx())
+        except GLib.Error:
+            return
+        if not it.running:
+            it.bounce = time.monotonic()
+            self.kick()
+
+    launch = start
+
+    def activate(self, it):
+        if not it.running:
+            self.start(it)
+            return
+        wins = sorted(it.windows, key=lambda c: c.get("focusHistoryID", 99))
+        act = active_address()
+        target = wins[0]
+        if act in [w["address"] for w in wins] and len(wins) > 1:
+            order = sorted(it.windows, key=lambda c: c["address"])
+            i = [w["address"] for w in order].index(act)
+            target = order[(i + 1) % len(order)]
+        dispatch(f'hl.dsp.focus({{ window = "address:{target["address"]}" }})')
+
+    def actions(self):
+        grp = Gio.SimpleActionGroup()
+
+        def act(name, fn, ptype=None):
+            a = Gio.SimpleAction.new(name, GLib.VariantType.new(ptype) if ptype else None)
+            a.connect("activate", lambda _a, prm: fn(prm.unpack() if prm is not None else None))
+            grp.add_action(a)
+
+        act("focus", lambda addr: dispatch(f'hl.dsp.focus({{ window = "address:{addr}" }})'), "s")
+        act("new", lambda key: self.with_item(key, self.start), "s")
+        act("pin", lambda key: self.set_pinned(key, True), "s")
+        act("unpin", lambda key: self.set_pinned(key, False), "s")
+        act("quit", lambda key: self.with_item(key, self.quit), "s")
+        act("emptytrash", lambda _: subprocess.Popen(["gio", "trash", "--empty"]))
+        act("settings", lambda _: subprocess.Popen([str(BIN / "hotaru-settings"), "--page", "desktop"],
+                                                   start_new_session=True))
+        self.insert_action_group("dock", grp)
+
+    def with_item(self, key, fn):
+        it = next((i for i in self.items if i.key == key), None)
+        if it:
+            fn(it)
+
+    def quit(self, it):
+        for w in it.windows:
+            dispatch(f'hl.dsp.window.close({{ window = "address:{w["address"]}" }})')
+
+    def set_pinned(self, key, on):
+        pinned = [k for k in self.cfg["pinned"] if k != key]
+        if on:
+            pinned.append(key)
+        self.cfg["pinned"] = pinned
+        save_pinned(pinned)
+        self.rebuild()
+
+    def popup(self, it):
+        m = Gio.Menu()
+        if it.key == TRASH:
+            s = Gio.Menu()
+            s.append("Open", "dock.new::" + TRASH)
+            s.append("Empty Trash", "dock.emptytrash")
+            m.append_section(None, s)
+        else:
+            if it.windows:
+                s = Gio.Menu()
+                for w in it.windows:
+                    title = (w.get("title") or it.name).strip()
+                    s.append(title[:60] + ("…" if len(title) > 60 else ""), f"dock.focus::{w['address']}")
+                m.append_section(None, s)
+            s = Gio.Menu()
+            if it.info is not None or it.key == APPS:
+                s.append("New Window" if it.running else "Open", f"dock.new::{it.key}")
+            m.append_section(None, s)
+            s = Gio.Menu()
+            if it.key != APPS:
+                if it.pinned:
+                    s.append("Remove from Dock", f"dock.unpin::{it.key}")
+                elif it.info is not None:
+                    s.append("Keep in Dock", f"dock.pin::{it.key}")
+            s.append("Dock Settings…", "dock.settings")
+            m.append_section(None, s)
+            if it.running:
+                s = Gio.Menu()
+                s.append("Quit", f"dock.quit::{it.key}")
+                m.append_section(None, s)
+        pop = Gtk.PopoverMenu.new_from_model(m)
+        pop.set_parent(self)
+        pop.set_has_arrow(False)
+        pop.set_position(Gtk.PositionType.TOP)
+        bx, by, bw, bh = self.bg
+        r = Gdk.Rectangle()
+        r.x, r.y, r.width, r.height = int(it.x), int(by - self.S * (it.s - 1)) - 6, max(1, int(it.w)), 1
+        pop.set_pointing_to(r)
+        self.menu = pop
+        LS.set_keyboard_mode(self.win, LS.KeyboardMode.ON_DEMAND)
+
+        def closed(p):
+            self.menu = None
+            LS.set_keyboard_mode(self.win, LS.KeyboardMode.NONE)
+            GLib.idle_add(p.unparent)
+            if self.cfg["autohide"] and not self.inside:
+                self.set_hidden(True, delay=600)
+        pop.connect("closed", closed)
+        pop.popup()
+
+
+class Window(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, decorated=False, css_classes=["dock"])
+        LS.init_for_window(self)
+        LS.set_layer(self, LS.Layer.TOP)
+        LS.set_namespace(self, "hotaru-dock")
+        LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+        for e in (LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+            LS.set_anchor(self, e, True)
+        self.dock = Dock(self)
+        self.set_child(self.dock)
+        self.apply_layer(first=True)
+
+    def apply_layer(self, first=False):
+        cfg = self.dock.cfg
+        S, *_, H0 = self.dock.metrics()
+        LS.set_exclusive_zone(self, 0 if cfg["autohide"] else MARGIN + H0)
+        self.dock.hide_target = 1.0 if cfg["autohide"] and not self.dock.inside else 0.0
+        mons = list(Gdk.Display.get_default().get_monitors())
+        if mons:
+            want = cfg["monitor"]
+            mon = next((m for m in mons if want and m.get_connector() == want), None) or \
+                max(mons, key=lambda m: m.get_geometry().width * m.get_geometry().height)
+            if first or LS.get_monitor(self) != mon:
+                if self.get_visible():
+                    self.set_visible(False)
+                LS.set_monitor(self, mon)
+        self.set_visible(cfg["enabled"])
+        self.dock.queue_resize()
+        self.dock.kick()
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="dev.hotaru.Dock")
+        self.win = None
+        self.stamp = None
+        self.refresh_id = 0
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        css = Gtk.CssProvider()
+        css.load_from_string("window.dock { background: transparent; }")
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.hold()
+
+    def do_activate(self):
+        if self.win:
+            return
+        self.win = Window(self)
+        self.win.present()
+        self.win.set_visible(self.win.dock.cfg["enabled"])
+        self.stamp = self.mtimes()
+        GLib.timeout_add_seconds(2, self.watch)
+        self.listen()
+        trash = Gio.File.new_for_uri("trash:///")
+        try:
+            self.trash_mon = trash.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            self.trash_mon.connect("changed", lambda *_: self.refresh())
+        except GLib.Error:
+            pass
+        Gdk.Display.get_default().get_monitors().connect(
+            "items-changed", lambda *_: GLib.timeout_add(500, lambda: self.win.apply_layer(first=True) or False))
+        # new apps installed: rebuild the class index now and then
+        GLib.timeout_add_seconds(300, self.reindex)
+
+    def reindex(self):
+        self.win.dock.index = AppIndex()
+        return True
+
+    # Hyprland's event socket: windows opening, closing, changing title
+    def listen(self):
+        try:
+            conn = Gio.SocketClient().connect(Gio.UnixSocketAddress.new(str(HYPR / ".socket2.sock")), None)
+        except GLib.Error:
+            GLib.timeout_add_seconds(3, lambda: self.listen() or False)
+            return
+        self.conn = conn
+        self.stream = Gio.DataInputStream.new(conn.get_input_stream())
+        self.stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_event)
+
+    def on_event(self, stream, res):
+        try:
+            line, _ = stream.read_line_finish_utf8(res)
+        except GLib.Error:
+            line = None
+        if line is None:
+            GLib.timeout_add_seconds(2, lambda: self.listen() or False)
+            return
+        ev = line.split(">>", 1)[0]
+        if ev in ("openwindow", "closewindow", "windowtitlev2", "movewindowv2", "changefloatingmode"):
+            self.refresh()
+        stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_event)
+
+    def refresh(self):
+        if self.refresh_id:
+            GLib.source_remove(self.refresh_id)
+        self.refresh_id = GLib.timeout_add(120, self.do_refresh)
+
+    def do_refresh(self):
+        self.refresh_id = 0
+        self.win.dock.rebuild()
+        return False
+
+    @staticmethod
+    def mtimes():
+        return tuple(p.stat().st_mtime if p.exists() else 0 for p in (DESKTOP, PALETTE))
+
+    def watch(self):
+        now = self.mtimes()
+        if now != self.stamp:
+            dock = self.win.dock
+            if now[1] != self.stamp[1]:
+                dock.pal = palette()
+            self.stamp = now
+            dock.apply_config(config())
+        return True
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv[:1]))

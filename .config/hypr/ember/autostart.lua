@@ -22,6 +22,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-daemon")            -- battery warnings, slideshow, night light
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-widgets")           -- clock, calendar, stats on the desktop
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-desktop")           -- icons for ~/Desktop on the wallpaper
+    hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-dock")              -- app dock at the bottom
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-rgb --daemon")      -- RGB lighting: presets + animations (OpenRGB)
     hl.exec_cmd("hypridle")
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hotaru-hello --autostart")    -- welcome app (off in its Welcome page)

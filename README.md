@@ -145,6 +145,7 @@ wallpaper and the whole desktop recolours itself.
 | `.local/bin/hotaru-gamemode` | Performance power profile while a game is open |
 | `.local/bin/hotaru-lockinfo` | Battery and now-playing lines on the lock screen |
 | `.local/bin/hotaru-overview`, `hotaru-widgets` | Workspace overview, desktop widgets |
+| `.local/bin/hotaru-dock` | App dock at the bottom: magnifies under the pointer, running dots, launch bounce, drag to reorder or remove (Settings > Desktop) |
 | `.local/bin/hotaru-desktop` | Desktop icons for `~/Desktop`: open, drag, drop in, rename, trash (Settings > Desktop) |
 | `.local/bin/hotaru-rgb` | RGB lighting (OpenRGB) in the palette colours, per device type (Settings > Lighting) |
 | `.local/bin/hotaru-wallpaper` | Animated wallpaper picker (`wallpaper.sh pick`) |

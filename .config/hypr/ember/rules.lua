@@ -99,7 +99,8 @@ local glass_layers = {
     { ns = "hotaru-widgets",             ignore = 0.10 },   -- desktop widgets (hotaru-widgets)
     { ns = "hotaru-keys",                ignore = 0.0  },   -- shortcut sheet, SUPER+H (hotaru-keys)
     { ns = "hotaru-wallpaper",           ignore = 0.0  },   -- wallpaper picker, SUPER+SHIFT+W (hotaru-wallpaper)
-    { ns = "hotaru-bar-edit",            ignore = 0.50 },   -- bar edit mode: glass on the bar copy + card only, not the dimmed screen
+    { ns = "hotaru-bar-edit",            ignore = 0.50 },
+    { ns = "hotaru-dock",                ignore = 0.10 },   -- app dock (hotaru-dock): glass behind the icons only   -- bar edit mode: glass on the bar copy + card only, not the dimmed screen
 }
 for _, l in ipairs(glass_layers) do
     hl.layer_rule({
@@ -127,6 +128,13 @@ hl.layer_rule({
 hl.layer_rule({
     name  = "wallpaper-anim",
     match = { namespace = "^hotaru-wallpaper$" },
+    animation = "fade",
+})
+
+-- the dock animates itself (magnify, autohide): the compositor only fades it in
+hl.layer_rule({
+    name  = "dock-anim",
+    match = { namespace = "^hotaru-dock$" },
     animation = "fade",
 })
 
