@@ -329,6 +329,7 @@ class HotaruWindow(Adw.ApplicationWindow):
         ("windows", "Windows", "focus-windows-symbolic", "page_windows"),
         ("bar", "Bar", "view-continuous-symbolic", "page_bar"),
         ("desktop", "Desktop", "user-desktop-symbolic", "page_desktop"),
+        ("defaults", "Default apps", "starred-symbolic", "page_defaults"),
         ("input", "Input", "input-mouse-symbolic", "page_input"),
         ("displays", "Displays", "monitor-symbolic", "page_displays"),
         ("power", "Power", "battery-good-symbolic", "page_power"),
@@ -2313,6 +2314,71 @@ class HotaruWindow(Adw.ApplicationWindow):
         g.add(Adw.ActionRow(title="Dropdown terminal", subtitle="SUPER+^ shows and hides it"))
         page.add(g)
         return page
+
+    # ── default apps ─────────────────────────────────────────────────────
+    # (title, subtitle, the type the choices come from, every type it is set for)
+    DEFAULT_APPS = [
+        ("Web browser", "Links and web pages", "x-scheme-handler/https",
+         ["x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml"]),
+        ("Files", "Folders", "inode/directory", ["inode/directory"]),
+        ("Mail", "Email links", "x-scheme-handler/mailto", ["x-scheme-handler/mailto"]),
+        ("Text editor", "Plain text and code", "text/plain",
+         ["text/plain", "text/markdown", "application/x-shellscript", "text/x-python", "application/json"]),
+        ("Images", "Photos and pictures", "image/png",
+         ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff", "image/avif",
+          "image/heic", "image/svg+xml"]),
+        ("Videos", "Films and clips", "video/mp4",
+         ["video/mp4", "video/x-matroska", "video/webm", "video/quicktime", "video/x-msvideo", "video/mpeg"]),
+        ("Music", "Audio files", "audio/mpeg",
+         ["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav", "audio/mp4", "audio/aac", "audio/opus"]),
+        ("PDF documents", "PDF files", "application/pdf", ["application/pdf"]),
+        ("Archives", "Zip, tar and others", "application/zip",
+         ["application/zip", "application/x-tar", "application/x-compressed-tar",
+          "application/x-7z-compressed", "application/vnd.rar", "application/x-xz-compressed-tar",
+          "application/zstd"]),
+    ]
+
+    def page_defaults(self):
+        page = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(
+            title="Default apps",
+            description="What opens links, folders and files: in the desktop icons, the dock, "
+                        "the file manager and every other app. The terminal is set in Terminal.")
+        for title, sub, main, types in self.DEFAULT_APPS:
+            g.add(self.default_app_row(title, sub, main, types))
+        page.add(g)
+        return page
+
+    def default_app_row(self, title, subtitle, main, types):
+        apps = [a for a in Gio.AppInfo.get_all_for_type(main) if a.get_id() and a.should_show()]
+        # the one set in mimeapps.list (xdg-mime), if it is still installed
+        cur_id = sh("xdg-mime", "query", "default", main).strip()
+        ids = [a.get_id() for a in apps]
+        if cur_id not in ids:
+            d = Gio.AppInfo.get_default_for_type(main, False)
+            cur_id = d.get_id() if d and d.get_id() in ids else None
+        labels = [a.get_display_name() for a in apps]
+        if cur_id is None:
+            labels.insert(0, "Not set")
+            ids.insert(0, None)
+        r = Adw.ComboRow(title=title, subtitle=subtitle, model=Gtk.StringList.new(labels or ["No app installed"]))
+        if not apps:
+            r.set_sensitive(False)
+            return r
+        r.set_selected(ids.index(cur_id))
+
+        def changed(w, _p):
+            app_id = ids[w.get_selected()]
+            if not app_id:
+                return
+            subprocess.Popen(["xdg-mime", "default", app_id, *types],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if main == "x-scheme-handler/https":
+                subprocess.Popen(["xdg-settings", "set", "default-web-browser", app_id],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.toast(f"{w.get_title()}: {labels[w.get_selected()]}")
+        r.connect("notify::selected", changed)
+        return r
 
     # ── updates ──────────────────────────────────────────────────────────
     def page_updates(self):
