@@ -351,6 +351,7 @@ class Editor(Gtk.Application):
             return
         _, self.bar = BAR.load()
         self.bar = copy.deepcopy(self.bar)
+        self.original = copy.deepcopy(self.bar)        # Cancel puts this back
         self.start_position = self.bar["position"]
         self.layout = BAR.layout_of(self.bar)
         self.layout.setdefault("hidden", [])
@@ -364,7 +365,7 @@ class Editor(Gtk.Application):
 
         disp = Gdk.Display.get_default()
         for css in (editor_css(palette()), scoped_waybar_css(), self.backdrop_css()):
-            prov = Gtk.CssProvider()
+            prov = self.bd_prov = Gtk.CssProvider()      # the last one: the backdrop
             prov.connect("parsing-error", lambda *_: None)   # waybar's GTK3-only bits
             prov.load_from_string(css)
             Gtk.StyleContext.add_provider_for_display(disp, prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -406,7 +407,11 @@ class Editor(Gtk.Application):
         if not self.real:
             return None
         x, y, w, h = self.real
-        raw, out = RUNTIME / "hotaru-bar-edit.png", RUNTIME / "hotaru-bar-edit-bg.png"
+        raw = RUNTIME / "hotaru-bar-edit.png"
+        for old in RUNTIME.glob("hotaru-bar-edit-bg-*.png"):
+            old.unlink(missing_ok=True)
+        # a new name each time: GTK caches images by their URL
+        out = RUNTIME / f"hotaru-bar-edit-bg-{time.monotonic_ns()}.png"
         geo = f"{self.mon['x'] + x},{self.mon['y'] + y} {w}x{h}"
         if subprocess.run(["grim", "-g", geo, str(raw)], capture_output=True).returncode:
             return None
@@ -614,8 +619,23 @@ class Editor(Gtk.Application):
         return False
 
     def on_position(self, _b, key):
+        """Move the real bar there now (one bar on screen, never two), then lay the
+        copy over it again. Cancel moves it back."""
+        if key == self.bar["position"]:
+            return
         self.bar["position"] = key
-        self.rebuild()
+        self.win.set_visible(False)        # out of the way while the bar moves
+        BAR.apply({**self.bar, "layout": {k: list(v) for k, v in self.layout.items()}})
+        GLib.timeout_add(700, self.after_move)
+
+    def after_move(self):
+        self.start_position = self.bar["position"]
+        self.real = self.real_bar_geometry()
+        self.backdrop = self.snapshot_real_bar()
+        self.bd_prov.load_from_string(self.backdrop_css())
+        self.build()
+        self.win.set_visible(True)
+        return False
 
     def on_reset(self, *_):
         self.layout = {**copy.deepcopy(BAR.DEFAULT_LAYOUT), "hidden": []}
@@ -643,6 +663,8 @@ class Editor(Gtk.Application):
             self.bar["layout"] = {k: list(v) for k, v in self.layout.items()}
             BAR.save(self.bar)
             BAR.apply(self.bar)
+        elif self.bar["position"] != self.original["position"]:
+            BAR.apply(self.original)       # the bar was moved for the preview: back
         self.quit()
 
 
