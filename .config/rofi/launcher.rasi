@@ -9,6 +9,7 @@
 
 window {
     width:         900px;
+    height:        584px;   /* fixed: every tab is the same size; the grid takes what is left */
     border-radius: 26px;
 }
 
