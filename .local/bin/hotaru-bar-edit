@@ -387,7 +387,9 @@ class Editor(Gtk.Application):
         keys.connect("key-pressed", self.on_key)
         w.add_controller(keys)
         click = Gtk.GestureClick()
+        click.connect("pressed", self.on_backdrop_press)
         click.connect("released", self.on_backdrop_click)
+        self.moving, self.press_on_backdrop = False, False
         w.add_controller(click)
         self.build()
         w.present()
@@ -624,6 +626,7 @@ class Editor(Gtk.Application):
         if key == self.bar["position"]:
             return
         self.bar["position"] = key
+        self.moving = True
         # out of the way while the bar moves: empty and see-through, but still mapped
         # (hiding a layer surface and showing it again can land it elsewhere)
         self.win.remove_css_class("edit")
@@ -638,6 +641,7 @@ class Editor(Gtk.Application):
         self.bd_prov.load_from_string(self.backdrop_css())
         self.win.add_css_class("edit")
         self.build()
+        self.moving = False
         return False
 
     def on_reset(self, *_):
@@ -653,13 +657,25 @@ class Editor(Gtk.Application):
             return True
         return False
 
-    def on_backdrop_click(self, gesture, _n, x, y):
+    def on_backdrop(self, x, y):
+        if self.moving or self.win.get_child() is None:
+            return False
         w = self.win.pick(x, y, Gtk.PickFlags.DEFAULT)
         while w is not None:
             if w in (self.strip, self.cardw):
-                return
+                return False
             w = w.get_parent()
-        self.finish(save=True)
+        return True
+
+    def on_backdrop_press(self, _g, _n, x, y):
+        self.press_on_backdrop = self.on_backdrop(x, y)
+
+    def on_backdrop_click(self, _g, _n, x, y):
+        # only a click that starts and ends on the dimmed screen closes the editor (a
+        # click on Bottom empties the window before the button comes back up)
+        if self.press_on_backdrop and self.on_backdrop(x, y):
+            self.finish(save=True)
+        self.press_on_backdrop = False
 
     def finish(self, save):
         if save:
