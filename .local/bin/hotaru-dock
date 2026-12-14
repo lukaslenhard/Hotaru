@@ -19,6 +19,8 @@ Settings: "dock" in ~/.config/hotaru/desktop.json (Hotaru Settings > Desktop):
         float     windows go under the dock, it stays on top of them
         dodge     the dock slides away while a window covers it
         autohide  the dock slides away until the pointer touches the bottom edge
+    In every mode the dock gets out of the way of a game (the classes in rules.lua)
+    that is fullscreen or fills its screen: hidden, no room kept, deaf to the edge.
 """
 import os
 import sys
@@ -31,6 +33,7 @@ if os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):
 
 import json  # noqa: E402
 import math  # noqa: E402
+import re  # noqa: E402
 import socket  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
@@ -63,6 +66,7 @@ APPS, TRASH, SEP = "::apps", "::trash", "::sep"
 DEFAULTS = {"enabled": True, "size": 50, "magnify": True, "zoom": 1.8, "mode": "reserve",
             "monitor": "", "pinned": None}
 MODES = ("reserve", "float", "dodge", "autohide")
+GAME = re.compile(r"^(steam_app_.*|gamescope|cs2|.*\.exe)$", re.I)   # same as rules.lua
 MARGIN = 6                 # between the dock and the screen edge
 LABEL_ROOM = 46            # above the largest icon, for the name bubble
 
@@ -253,6 +257,7 @@ class Dock(Gtk.Widget):
         self.hide_target = 0.0
         self.hide_timer = 0
         self.covered = False         # dodge: a window lies over the dock
+        self.game = False            # a game fills the dock's screen: out of its way
         self.tick_id = 0
         self.last = time.monotonic()
         self.press = None            # (item, x, y) of a press that may become a drag
@@ -416,7 +421,9 @@ class Dock(Gtk.Widget):
             return
         bx, by, bw, bh = self.bg
         H = self.get_height()
-        if self.hide > 0.98:
+        if self.game:
+            r = (0, 0, 0, 0)                                 # not even the edge strip
+        elif self.hide > 0.98:
             r = (int(bx), H - 3, int(bw), 3)                  # a strip at the edge wakes it
         elif self.inside or self.zoom > 0.01 or self.drag:
             grow = self.S * (self.zoom_max() - 1) + LABEL_ROOM
@@ -425,10 +432,11 @@ class Dock(Gtk.Widget):
             r = (int(bx), int(by), int(bw), int(H - by))
         if self.drag:
             r = (0, 0, self.get_width(), H)
-        r = (r[0], r[1], max(1, r[2]), max(1, r[3]))    # mid-slide the dock is below the edge
+        if r != (0, 0, 0, 0):
+            r = (r[0], r[1], max(1, r[2]), max(1, r[3]))  # mid-slide the dock is below the edge
         if r != self.region:
             self.region = r
-            surf.set_input_region(cairo.Region(cairo.RectangleInt(*r)))
+            surf.set_input_region(cairo.Region(cairo.RectangleInt(*r)) if r[2] else cairo.Region())
 
     # ── drawing ──────────────────────────────────────────────────────────
     def paintable(self, it):
@@ -565,7 +573,7 @@ class Dock(Gtk.Widget):
         S = self.S
         grow = S * (self.zoom_max() - 1) * self.zoom + 8
         self.inside = (bx <= x <= bx + bw and by - grow <= y <= by + bh) or self.hide > 0.5
-        if self.cfg["mode"] in ("dodge", "autohide"):
+        if self.cfg["mode"] in ("dodge", "autohide") and not self.game:
             self.set_hidden(False)
         self.kick()
 
@@ -579,7 +587,7 @@ class Dock(Gtk.Widget):
 
     def wants_hidden(self):
         mode = self.cfg["mode"]
-        return mode == "autohide" or (mode == "dodge" and self.covered)
+        return self.game or mode == "autohide" or (mode == "dodge" and self.covered)
 
     def rest_rect(self):
         """Where the dock sits when shown and flat, in the window's coordinates."""
@@ -598,11 +606,22 @@ class Dock(Gtk.Widget):
         elif not self.inside:
             self.set_hidden(False)
 
+    def set_game(self, game):
+        if game == self.game:
+            return
+        self.game = game
+        if game:
+            self.inside = False
+            if self.menu:
+                self.menu.popdown()
+        self.win.update_zone()
+        self.set_hidden(self.wants_hidden() and not self.inside)
+
     def set_hidden(self, hidden, delay=0):
         if self.hide_timer:
             GLib.source_remove(self.hide_timer)
             self.hide_timer = 0
-        if hidden and (self.menu or self.drag):
+        if hidden and (self.menu or self.drag) and not self.game:
             return
         if hidden and delay:
             self.hide_timer = GLib.timeout_add(delay, lambda: self.set_hidden(True) or False)
@@ -843,7 +862,7 @@ class Window(Gtk.ApplicationWindow):
     def apply_layer(self, first=False):
         cfg = self.dock.cfg
         S, *_, H0 = self.dock.metrics()
-        LS.set_exclusive_zone(self, MARGIN + H0 if cfg["mode"] == "reserve" else 0)
+        self.update_zone()
         if cfg["mode"] != "dodge":
             self.dock.covered = False
         self.dock.hide_target = 1.0 if self.dock.wants_hidden() and not self.dock.inside else 0.0
@@ -860,11 +879,17 @@ class Window(Gtk.ApplicationWindow):
         self.dock.queue_resize()
         self.dock.kick()
 
+    def update_zone(self):
+        """Room kept for the dock: none while it floats, hides or a game has the screen."""
+        S, *_, H0 = self.dock.metrics()
+        keep = self.dock.cfg["mode"] == "reserve" and not self.dock.game
+        LS.set_exclusive_zone(self, MARGIN + H0 if keep else 0)
+
     # Hyprland hands out exclusive zones in the order the layers were made: a bar
     # that (re)starts after the dock would stop short above it. Make the dock
     # again so it comes last and the bar keeps the full height of the screen.
     def go_last(self):
-        if self.get_visible() and self.dock.cfg["mode"] == "reserve":
+        if self.get_visible() and self.dock.cfg["mode"] == "reserve" and not self.dock.game:
             self.set_visible(False)
             self.set_visible(True)
             self.dock.queue_resize()
@@ -880,6 +905,7 @@ class App(Gtk.Application):
         self.refresh_id = 0
         self.last_id = 0
         self.dodge_id = 0
+        self.any_game = False
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -898,6 +924,7 @@ class App(Gtk.Application):
         self.stamp = self.mtimes()
         GLib.timeout_add_seconds(2, self.watch)
         self.listen()
+        self.dodge_soon()                    # a game may be running already
         trash = Gio.File.new_for_uri("trash:///")
         try:
             self.trash_mon = trash.monitor_directory(Gio.FileMonitorFlags.NONE, None)
@@ -908,50 +935,64 @@ class App(Gtk.Application):
             "items-changed", lambda *_: GLib.timeout_add(500, lambda: self.win.apply_layer(first=True) or False))
         # new apps installed: rebuild the class index now and then
         GLib.timeout_add_seconds(300, self.reindex)
-        # dodge: Hyprland has no event for a window being dragged or resized, so
-        # look now and then on top of the events
+        # Hyprland has no event for a window being dragged or resized, so in
+        # "dodge" and while a game is open look now and then on top of the events
         GLib.timeout_add(700, self.dodge_poll)
 
-    # dodge: is a window on the dock's screen (its shown workspace) in its way?
+    # windows on the dock's screen (its shown workspaces): a game filling it hides
+    # the dock in any mode; in "dodge" so does any window over the dock
     def check_dodge(self):
         self.dodge_id = 0
         dock = self.win.dock
-        if dock.cfg["mode"] != "dodge" or not self.win.get_visible():
+        if not self.win.get_visible():
             return False
         mon = LS.get_monitor(self.win)
+        name = mon.get_connector() if mon else None
         try:
-            mons = json.loads(hypr_request("j/monitors") or "[]")
+            m = next((m for m in json.loads(hypr_request("j/monitors") or "[]")
+                      if m.get("name") == name), None)
+        except ValueError:
+            return False
+        if m is None:
+            return False
+        shown = {(m.get("activeWorkspace") or {}).get("id"), (m.get("specialWorkspace") or {}).get("id")}
+        shown -= {0, None}
+        scale = m.get("scale") or 1
+        mw, mh = m.get("width", 0) / scale, m.get("height", 0) / scale
+        if m.get("transform", 0) % 2:
+            mw, mh = mh, mw
+        wins = clients()
+        self.any_game = any(GAME.match(c["class"]) for c in wins)
+        mine = [c for c in wins if (c.get("workspace") or {}).get("id") in shown]
+        dock.set_game(any(
+            GAME.match(c["class"]) and (c.get("fullscreen") or (
+                c.get("size", (0, 0))[0] >= mw * 0.9 and c.get("size", (0, 0))[1] >= mh * 0.85))
+            for c in mine))
+        if dock.cfg["mode"] != "dodge":
+            dock.set_covered(False)
+            return False
+        try:
             layers = json.loads(hypr_request("j/layers") or "{}")
         except ValueError:
             return False
-        name = mon.get_connector() if mon else None
-        m = next((m for m in mons if m.get("name") == name), None)
         me = next((l for l in (layers.get(name) or {}).get("levels", {}).get("2", [])
                    if l.get("namespace") == "hotaru-dock"), None)
-        if m is None or me is None:
+        if me is None:
             return False
-        shown = {(m.get("activeWorkspace") or {}).get("id"), (m.get("specialWorkspace") or {}).get("id")}
-        shown.discard(0)
-        shown.discard(None)
         x, y, w, h = dock.rest_rect()
         x, y = x + me["x"], y + me["y"]
-        covered = False
-        for c in clients():
-            if (c.get("workspace") or {}).get("id") not in shown:
-                continue
-            (cx, cy), (cw, ch) = c.get("at", (0, 0)), c.get("size", (0, 0))
-            if cx < x + w and x < cx + cw and cy < y + h and y < cy + ch:
-                covered = True
-                break
-        dock.set_covered(covered)
+        dock.set_covered(any(
+            c["at"][0] < x + w and x < c["at"][0] + c["size"][0] and
+            c["at"][1] < y + h and y < c["at"][1] + c["size"][1] for c in mine))
         return False
 
     def dodge_soon(self):
-        if self.win.dock.cfg["mode"] == "dodge" and not self.dodge_id:
+        if not self.dodge_id:
             self.dodge_id = GLib.timeout_add(80, self.check_dodge)
 
     def dodge_poll(self):
-        self.dodge_soon()
+        if self.win.dock.cfg["mode"] == "dodge" or self.any_game:
+            self.dodge_soon()
         return True
 
     def reindex(self):
@@ -981,7 +1022,7 @@ class App(Gtk.Application):
         if ev in ("openwindow", "closewindow", "windowtitlev2", "movewindowv2", "changefloatingmode"):
             self.refresh()
         if ev in ("openwindow", "closewindow", "movewindowv2", "changefloatingmode", "workspacev2",
-                  "focusedmonv2", "activespecial", "fullscreen", "activewindowv2"):
+                  "focusedmonv2", "activespecial", "fullscreen", "activewindowv2", "moveworkspacev2"):
             self.dodge_soon()
         elif ev == "openlayer" and data == "waybar":
             if self.last_id:
