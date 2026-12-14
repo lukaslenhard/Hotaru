@@ -1,9 +1,36 @@
 {
   "from_wallpaper": true,
   "scheme": "scheme-tonal-spot",
-  "prefer": "darkness",
+  "prefer": "saturation",
   "preset": "kohaku",
   "accent": null,
   "glass": true,
-  "app_glass": 0.78
+  "app_glass": 0.3,
+  "launcher_glass": true,
+  "app_themes": {
+    "zen": true
+  },
+  "rgb": {
+    "vivid": 100,
+    "classes": {
+      "motherboard": {
+        "colour": "custom",
+        "custom": "#ffffff",
+        "vivid": 100
+      },
+      "monitor": {
+        "colour": "off",
+        "enabled": false
+      },
+      "gpu": {
+        "colour": "tertiary"
+      },
+      "dram": {
+        "colour": "tertiary",
+        "custom": "ffffff"
+      }
+    },
+    "colour": "accent",
+    "custom": "#a51d2d"
+  }
 }
