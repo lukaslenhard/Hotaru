@@ -1,5 +1,5 @@
 /* Glass strip (full width): written by hotaru-bar (Hotaru Settings > Bar) */
-window#waybar { background: alpha(@base, 0.55); border-bottom: 1px solid alpha(@text, 0.08); }
+window#waybar { background: alpha(@base, 0.55); border-right: 1px solid alpha(@text, 0.08); }
 #custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, #tray, #custom-notifications, #custom-power { background: transparent; border-color: transparent; }
 #custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, #tray, #custom-notifications, #custom-power { padding: 0 10px; }
 #sensors, #system { padding: 0; }
@@ -7,3 +7,14 @@ window#waybar { background: alpha(@base, 0.55); border-bottom: 1px solid alpha(@
 #temperature.gpu, #network { margin-right: 0; }
 #workspaces { padding: 0 4px; }
 #tray.empty { padding: 0; margin: 0 -4px; }
+#custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, #tray, #custom-notifications, #custom-power { padding: 10px 0; }
+#sensors, #system { padding: 4px 0; }
+#temperature, #pulseaudio, #backlight, #bluetooth, #network, #battery { padding: 6px 0; margin: 0; }
+#workspaces { padding: 4px 0; }
+#workspaces button { margin: 1px 8px; padding: 5px 0; }
+#workspaces button.active { padding: 9px 0; }
+#temperature { font-size: 10px; }
+#clock { font-size: 13px; }
+#custom-recording, #custom-updates { padding: 6px 0; }
+#tray { padding: 10px 0; }
+#tray.empty { padding: 0; margin: -4px 0; }
