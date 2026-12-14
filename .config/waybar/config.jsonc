@@ -92,7 +92,6 @@
         "hwmon-path-abs": "/sys/devices/pci0000:00/0000:00:18.3/hwmon",
         "input-filename": "temp1_input",
         "critical-threshold": 85,
-        "format": " {temperatureC}°C",
         "tooltip-format": "CPU (Tctl) {temperatureC}°C",
         "on-click": "~/.local/bin/hotaru-btop"
     },
@@ -101,7 +100,6 @@
         "hwmon-path-abs": "/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/0000:02:00.0/0000:03:00.0/hwmon",
         "input-filename": "temp1_input",
         "critical-threshold": 90,
-        "format": "󰢮 {temperatureC}°C",
         "tooltip-format": "GPU (edge) {temperatureC}°C",
         "on-click": "~/.local/bin/hotaru-btop"
     },
