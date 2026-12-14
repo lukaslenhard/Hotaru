@@ -88,15 +88,26 @@ def config():
     c["zoom"] = float(min(2.5, max(1.0, c["zoom"])))
     if c["pinned"] is None:
         c["pinned"] = default_pinned(desk)
+    c["hidden"] = list(d.get("hidden") or [])
     return c
 
 
-def save_pinned(pinned):
+# never in the dock: Hotaru's helper windows (dropdown terminal, pinned screenshots,
+# task terminals); windows on a special workspace (scratchpads) are left out too
+AUTO_HIDDEN = {"hotaru-dropdown", "dev.hotaru.pin", "dev.hotaru.hello-term"}
+
+
+def auto_hidden(c):
+    return (c.get("class", "").lower() in AUTO_HIDDEN
+            or str((c.get("workspace") or {}).get("name", "")).startswith("special:"))
+
+
+def save_pinned(pinned, key="pinned"):
     try:
         desk = json.loads(DESKTOP.read_text())
     except (OSError, ValueError):
         desk = {}
-    desk.setdefault("dock", {})["pinned"] = pinned
+    desk.setdefault("dock", {})[key] = pinned
     tmp = DESKTOP.with_suffix(".tmp")
     tmp.write_text(json.dumps(desk, indent=2, ensure_ascii=False) + "\n")
     tmp.replace(DESKTOP)
@@ -322,6 +333,8 @@ class Dock(Gtk.Widget):
         for c in sorted(wins, key=lambda c: c.get("pid", 0)):
             info = self.index.find(c["class"]) or self.index.find(c.get("initialClass", ""))
             key = info.get_id() if info else "class:" + c["class"]
+            if key not in by_key and (auto_hidden(c) or key in self.cfg["hidden"]):
+                continue
             it = by_key.get(key)
             if it is None:
                 it = old.get(key)
@@ -673,6 +686,9 @@ class Dock(Gtk.Widget):
         btn = g.get_current_button()
         self.press = (it, x, y) if btn == 1 and it else None
         if it is None:
+            bx, by, bw, bh = self.bg
+            if btn == 3 and bx <= x <= bx + bw and by <= y <= by + bh:
+                self.popup(None)                 # the dock itself: add apps, settings
             return
         if btn == 3:
             self.popup(it)
@@ -811,6 +827,9 @@ class Dock(Gtk.Widget):
         act("new", lambda key: self.with_item(key, self.start), "s")
         act("pin", lambda key: self.set_pinned(key, True), "s")
         act("unpin", lambda key: self.set_pinned(key, False), "s")
+        act("hide", self.hide_app, "s")
+        act("add", lambda _: subprocess.Popen([str(BIN / "hotaru-settings"), "--page", "dock"],
+                                              start_new_session=True))
         act("quit", lambda key: self.with_item(key, self.quit), "s")
         act("emptytrash", lambda _: subprocess.Popen(["gio", "trash", "--empty"]))
         act("settings", lambda _: subprocess.Popen([str(BIN / "hotaru-settings"), "--page", "dock"],
@@ -834,9 +853,23 @@ class Dock(Gtk.Widget):
         save_pinned(pinned)
         self.rebuild()
 
+    def hide_app(self, key):
+        """Never show it here (unpins it too); Settings > Dock shows it again."""
+        self.cfg["hidden"] = [k for k in self.cfg["hidden"] if k != key] + [key]
+        save_pinned(self.cfg["hidden"], "hidden")
+        if key in self.cfg["pinned"]:
+            self.set_pinned(key, False)
+        self.rebuild()
+
     def popup(self, it):
         m = Gio.Menu()
-        if it.key == TRASH:
+        if it is None or it.key == SEP:
+            s = Gio.Menu()
+            s.append("Add App to Dock…", "dock.add")
+            s.append("Dock Settings…", "dock.settings")
+            m.append_section(None, s)
+            it = next(i for i in self.items if i.key == SEP)
+        elif it.key == TRASH:
             s = Gio.Menu()
             s.append("Open", "dock.new::" + TRASH)
             s.append("Empty Trash", "dock.emptytrash")
@@ -858,6 +891,8 @@ class Dock(Gtk.Widget):
                     s.append("Remove from Dock", f"dock.unpin::{it.key}")
                 elif it.info is not None:
                     s.append("Keep in Dock", f"dock.pin::{it.key}")
+                if it.key != APPS:
+                    s.append("Hide from Dock", f"dock.hide::{it.key}")
             s.append("Dock Settings…", "dock.settings")
             m.append_section(None, s)
             if it.running:

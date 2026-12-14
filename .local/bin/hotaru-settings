@@ -440,6 +440,12 @@ class HotaruWindow(Adw.ApplicationWindow):
                 pinned = None
             if pinned is not None:
                 self.desk.setdefault("dock", {})["pinned"] = pinned
+            try:
+                hidden = (json.loads(DESKTOP.read_text()).get("dock") or {}).get("hidden")
+            except (OSError, ValueError):
+                hidden = None
+            if hidden is not None:
+                self.desk.setdefault("dock", {})["hidden"] = hidden
             DESKTOP.parent.mkdir(parents=True, exist_ok=True)
             DESKTOP.write_text(json.dumps(self.desk, indent=2) + "\n")
             write_user_lua(self.desk)
@@ -2319,7 +2325,171 @@ class HotaruWindow(Adw.ApplicationWindow):
         on.connect("notify::active", start_dock)
         page.add(g)
 
+        page.add(self.dock_apps_group())
+        page.add(self.dock_hidden_group())
         return page
+
+    # pinned and hidden apps: the dock rewrites these itself (drag, right-click),
+    # so read them from disk and write them straight back
+    def dock_list(self, key):
+        try:
+            v = (json.loads(DESKTOP.read_text()).get("dock") or {}).get(key)
+        except (OSError, ValueError):
+            v = None
+        if v is None and key == "pinned":
+            v = self.desk.get("dock", {}).get("pinned")
+            if v is None:       # the dock's own default, not written yet
+                dock = load_script("hotaru_dock", BIN / "hotaru-dock")
+                v = dock.config()["pinned"]
+        return list(v or [])
+
+    def dock_set_list(self, key, value):
+        try:
+            desk = json.loads(DESKTOP.read_text())
+        except (OSError, ValueError):
+            desk = {}
+        desk.setdefault("dock", {})[key] = value
+        tmp = DESKTOP.with_suffix(".tmp")
+        tmp.write_text(json.dumps(desk, indent=2, ensure_ascii=False) + "\n")
+        tmp.replace(DESKTOP)
+        self.desk.setdefault("dock", {})[key] = value
+        self.fill_dock_lists()
+
+    @staticmethod
+    def dock_app(key):
+        """(name, gicon) for a dock entry."""
+        if key == "::apps":
+            return "Apps (launcher)", Gio.ThemedIcon.new("view-app-grid-symbolic")
+        if key.startswith("class:"):
+            return key[6:], Gio.ThemedIcon.new_from_names([key[6:], "application-x-executable"])
+        try:
+            a = Gio.DesktopAppInfo.new(key)
+        except TypeError:
+            a = None
+        if a is None:
+            return key.removesuffix(".desktop"), Gio.ThemedIcon.new("application-x-executable")
+        return a.get_display_name(), a.get_icon() or Gio.ThemedIcon.new("application-x-executable")
+
+    def dock_apps_group(self):
+        g = Adw.PreferencesGroup(title="Apps in the dock",
+                                 description="In this order, left to right. You can also drag them "
+                                             "in the dock, or right-click an open app > Keep in Dock.")
+        add = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER,
+                         tooltip_text="Add an app", css_classes=["flat"])
+        add.connect("clicked", lambda _b: self.dock_add_dialog())
+        g.set_header_suffix(add)
+        self._dock_pinned_group = g
+        self._dock_pinned_rows = []
+        return g
+
+    def dock_hidden_group(self):
+        g = Adw.PreferencesGroup(title="Hidden apps",
+                                 description="Never shown in the dock, even when open (right-click > "
+                                             "Hide from Dock). The dropdown terminal, pinned screenshots "
+                                             "and scratchpad windows are always left out.")
+        self._dock_hidden_group = g
+        self._dock_hidden_rows = []
+        GLib.idle_add(lambda: self.fill_dock_lists() and False)
+        return g
+
+    def fill_dock_lists(self):
+        g = getattr(self, "_dock_pinned_group", None)
+        if g is None:
+            return
+        for r in self._dock_pinned_rows:
+            g.remove(r)
+        for r in self._dock_hidden_rows:
+            self._dock_hidden_group.remove(r)
+        self._dock_pinned_rows, self._dock_hidden_rows = [], []
+        pinned = self.dock_list("pinned")
+        for i, key in enumerate(pinned):
+            name, icon = self.dock_app(key)
+            row = Adw.ActionRow(title=name)
+            row.add_prefix(Gtk.Image(gicon=icon, pixel_size=32))
+            for icon_name, tip, delta in (("go-up-symbolic", "Move left", -1), ("go-down-symbolic", "Move right", 1)):
+                b = Gtk.Button(icon_name=icon_name, valign=Gtk.Align.CENTER, tooltip_text=tip, css_classes=["flat"])
+                j = i + delta
+                b.set_sensitive(0 <= j < len(pinned))
+
+                def move(_b, i=i, j=j):
+                    p = self.dock_list("pinned")
+                    if 0 <= j < len(p) and i < len(p):
+                        p[i], p[j] = p[j], p[i]
+                        self.dock_set_list("pinned", p)
+                b.connect("clicked", move)
+                row.add_suffix(b)
+            rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
+                            tooltip_text="Remove from the dock", css_classes=["flat"])
+            rm.connect("clicked", lambda _b, k=key: self.dock_set_list(
+                "pinned", [x for x in self.dock_list("pinned") if x != k]))
+            row.add_suffix(rm)
+            g.add(row)
+            self._dock_pinned_rows.append(row)
+        if not pinned:
+            row = Adw.ActionRow(title="No apps pinned", subtitle="Add one with +")
+            g.add(row)
+            self._dock_pinned_rows.append(row)
+        hidden = self.dock_list("hidden")
+        for key in hidden:
+            name, icon = self.dock_app(key)
+            row = Adw.ActionRow(title=name)
+            row.add_prefix(Gtk.Image(gicon=icon, pixel_size=32))
+            b = Gtk.Button(label="Show", valign=Gtk.Align.CENTER)
+            b.connect("clicked", lambda _b, k=key: self.dock_set_list(
+                "hidden", [x for x in self.dock_list("hidden") if x != k]))
+            row.add_suffix(b)
+            self._dock_hidden_group.add(row)
+            self._dock_hidden_rows.append(row)
+        if not hidden:
+            row = Adw.ActionRow(title="None")
+            self._dock_hidden_group.add(row)
+            self._dock_hidden_rows.append(row)
+
+    def dock_add_dialog(self):
+        """Pick an installed app to pin: searchable list."""
+        pinned = set(self.dock_list("pinned"))
+        apps = sorted((a for a in Gio.AppInfo.get_all() if a.should_show() and a.get_id()),
+                      key=lambda a: a.get_display_name().casefold())
+        if "::apps" not in pinned:
+            apps.insert(0, None)          # the launcher
+        dlg = Adw.Dialog(title="Add to Dock", content_width=420, content_height=560)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_start=12,
+                      margin_end=12, margin_bottom=12)
+        search = Gtk.SearchEntry(placeholder_text="Search apps")
+        box.append(search)
+        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        rows = []
+        for a in apps:
+            key = "::apps" if a is None else a.get_id()
+            name, icon = self.dock_app(key)
+            row = Adw.ActionRow(title=name, activatable=True,
+                                subtitle="Already in the dock" if key in pinned else "")
+            row.add_prefix(Gtk.Image(gicon=icon, pixel_size=32))
+            row.set_sensitive(key not in pinned)
+
+            def pick(_r, k=key):
+                p = self.dock_list("pinned")
+                if k not in p:
+                    self.dock_set_list("pinned", p + [k])
+                    hidden = self.dock_list("hidden")
+                    if k in hidden:
+                        self.dock_set_list("hidden", [x for x in hidden if x != k])
+                    self.toast(f"{self.dock_app(k)[0]} added to the dock")
+                dlg.close()
+            row.connect("activated", pick)
+            lb.append(row)
+            rows.append((name.casefold(), row))
+        search.connect("search-changed", lambda e: [r.set_visible(e.get_text().casefold() in n)
+                                                     for n, r in rows])
+        sc = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        sc.set_child(lb)
+        box.append(sc)
+        tv.set_content(box)
+        dlg.set_child(tv)
+        dlg.present(self)
+        search.grab_focus()
 
     # ── default apps ─────────────────────────────────────────────────────
     # (title, subtitle, the type the choices come from, every type it is set for)
