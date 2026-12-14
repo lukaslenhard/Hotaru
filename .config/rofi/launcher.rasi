@@ -1,67 +1,141 @@
 /* ╭─ HOTARU 蛍 launcher ─ app grid on glass (hotaru-launcher) ─────╮
    Builds on ember.rasi (colours from hotaru-theme). SUPER+R and SUPER+Tab
-   keep the plain list from ember.rasi. */
+   keep the plain list from ember.rasi.
+   hotaru-launcher fills the header text (textbox-hello/-date/-clock) through
+   -theme-str at launch, so this file only holds the defaults. */
 @import "ember.rasi"
 
 window {
-    width:         940px;
+    width:         900px;
     border-radius: 26px;
 }
 
 mainbox {
-    padding:  22px 22px 18px 22px;
-    spacing:  16px;
-    children: [ message, inputbar, listview, mode-switcher ];
+    padding:  26px 26px 22px 26px;
+    spacing:  18px;
+    children: [ header, inputbar, message, listview ];
 }
 
-/* greeting line (-mesg) */
-message {
-    padding:          2px 6px 0 6px;
-    background-color: transparent;
-    border-radius:    0;
+/* ── header: greeting + date on the left, big clock on the right ── */
+header {
+    orientation: horizontal;
+    padding:     0 4px;
+    spacing:     12px;
+    children:    [ greeting, textbox-clock ];
+    expand:      false;
 }
-textbox { text-color: @text; font: "Noto Sans 15"; markup: true; }   /* greeting, and the calc result */
+greeting {
+    orientation: vertical;
+    spacing:     2px;
+    children:    [ textbox-hello, textbox-date ];
+    expand:      true;
+}
+textbox-hello {
+    content:      "こんにちは";
+    font:         "Noto Sans Bold 19";
+    text-color:   @gold;
+    markup:       true;
+}
+textbox-date {
+    content:      "";
+    font:         "Noto Sans 11";
+    text-color:   @subtext;
+}
+textbox-clock {
+    content:          "";
+    font:             "Noto Sans Light 34";
+    text-color:       @text;
+    expand:           false;
+    vertical-align:   0.5;
+    horizontal-align: 1.0;
+}
 
+/* ── search bar with the tabs as pills on the right ── */
 inputbar {
-    padding:       14px 18px;
-    border-radius: 16px;
-    children:      [ prompt, entry ];
+    padding:          8px 8px 8px 18px;
+    spacing:          12px;
+    border-radius:    18px;
+    background-color: @raised;
+    border:           1px;
+    border-color:     @ember-25;
+    children:         [ textbox-search, entry, mode-switcher ];
 }
-prompt { font: "Noto Sans Bold 13"; }
-entry  { font: "Noto Sans 13"; placeholder: "type to search · Ctrl+Tab switches tabs"; }
+textbox-search {
+    content:        "󰍉";
+    font:           "MesloLGL Nerd Font Propo 16";
+    text-color:     @ember;
+    expand:         false;
+    vertical-align: 0.5;
+}
+entry {
+    font:              "Noto Sans 13";
+    placeholder:       "Type to search…";
+    placeholder-color: @subtext;
+    vertical-align:    0.5;
+}
 
+mode-switcher {
+    expand:  false;
+    width:   330px;   /* rofi splits this evenly between the tabs */
+    spacing: 4px;
+}
+button {
+    padding:          8px 0;
+    border-radius:    12px;
+    horizontal-align: 0.5;
+    font:             "Noto Sans 10.5";
+    text-color:       @subtext;
+    background-color: transparent;
+}
+button selected {
+    text-color:       @base;
+    background-color: @ember;
+}
+
+/* mode text (calc hint/result, web tab) */
+message {
+    padding:          12px 18px;
+    border-radius:    16px;
+    background-color: @ember-15;
+    border:           1px;
+    border-color:     @ember-25;
+}
+textbox { text-color: @text; font: "Noto Sans 14"; markup: true; }
+
+/* ── app grid ── */
 listview {
-    columns:      6;
-    lines:        3;
-    spacing:      10px;
-    fixed-height: true;
+    columns:       6;
+    lines:         3;
+    spacing:       8px;
+    fixed-height:  true;
     fixed-columns: false;   /* one wide row when there is a single result (calc) */
-    flow:         horizontal;
+    flow:          horizontal;
+    scrollbar:     false;
 }
 
 element {
     orientation:   vertical;
-    padding:       16px 6px 12px 6px;
-    spacing:       10px;
-    border-radius: 18px;
+    padding:       18px 8px 14px 8px;
+    spacing:       12px;
+    border-radius: 20px;
+    border:        1px;
+    border-color:  transparent;
+}
+element normal.normal, element alternate.normal {
+    background-color: transparent;
+}
+element selected.normal {
+    background-color: @ember-15;
+    border-color:     @ember-33;
 }
 element-icon {
-    size:             58px;
+    size:             56px;
     horizontal-align: 0.5;
 }
 element-text {
     horizontal-align: 0.5;
     font:             "Noto Sans 10.5";
+    text-color:       @subtext;
+    highlight:        bold;
 }
-element selected.normal {
-    background-color: @ember-15;
-    border:           1px;
-    border-color:     @ember-33;
-}
-
-mode-switcher { spacing: 10px; }
-button {
-    padding: 9px;
-    font:    "Noto Sans 11";
-    border-radius: 12px;
-}
+element selected.normal element-text { text-color: @gold; }

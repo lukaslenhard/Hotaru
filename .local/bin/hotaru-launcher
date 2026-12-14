@@ -24,13 +24,22 @@ case "${1:-apps}" in
     *)     show=drun ;;
 esac
 
+# header text for launcher.rasi (rofi's -mesg only works in dmenu mode)
 hour=$(date +%-H)
-if   (( hour < 5 ));  then hello="おやすみ · good night"
-elif (( hour < 11 )); then hello="おはよう · good morning"
-elif (( hour < 18 )); then hello="こんにちは · good afternoon"
-else                       hello="こんばんは · good evening"
+if   (( hour < 5 ));  then jp="おやすみ";   en="good night"
+elif (( hour < 11 )); then jp="おはよう";   en="good morning"
+elif (( hour < 18 )); then jp="こんにちは"; en="good afternoon"
+else                       jp="こんばんは"; en="good evening"
 fi
-mesg="<b>${hello}</b>   ·   $(LC_TIME=en_GB.UTF-8 date '+%A, %-d %B   ·   %H:%M')"
+day=$(LC_TIME=en_GB.UTF-8 date '+%A, %-d %B')
+header="textbox-hello { content: \"${jp}\"; }
+textbox-date  { content: \"${en}  ·  ${day}\"; }
+textbox-clock { content: \"$(date +%H:%M)\"; }"
+# emoji have no icon: opened straight on that tab, draw them big instead
+# (theme rules can't follow a tab switch, so the other entries keep the app grid)
+[[ $show == emoji ]] && header+="
+element { children: [ element-text ]; padding: 22px 0; }
+element-text { font: \"Noto Sans 26\"; vertical-align: 0.5; }"
 
 # rofi's desktop cache never notices installed/removed apps: drop it when an
 # applications folder changed after it was written
@@ -54,7 +63,7 @@ modi+=",web:$HOME/.local/bin/hotaru-websearch"
 exec rofi -show "$show" \
     -modi "$modi" \
     -theme launcher \
-    -mesg "$mesg" \
+    -theme-str "$header" \
     -display-drun "󰀻  apps" \
     -display-calc "󰃬  calc" \
     -display-emoji "󰞅  emoji" \
