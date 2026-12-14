@@ -191,25 +191,41 @@ def dispatch(lua):
 
 
 class AppIndex:
-    """Window class -> desktop file."""
+    """Window class -> desktop file. Strongest match first: the file's own
+    StartupWMClass, then its id, then the program it runs. A shortcut that only
+    opens a link with another program (Steam's game shortcuts run
+    "steam steam://rungameid/N") never stands for that program; it stands for
+    the game's window instead (class steam_app_N)."""
 
     def __init__(self):
-        self.by = {}
+        tiers = ({}, {}, {})
         for a in Gio.AppInfo.get_all():
             if not isinstance(a, Gio.DesktopAppInfo) or not a.get_id():
                 continue
-            keys = [a.get_startup_wm_class(), a.get_id()[:-8] if a.get_id().endswith(".desktop") else a.get_id(),
-                    os.path.basename(a.get_executable() or "")]
-            for k in keys:
-                if k:
-                    self.by.setdefault(k.lower(), a)
-            # reverse-DNS ids: org.kde.dolphin -> dolphin
-            tail = a.get_id().rsplit(".desktop", 1)[0].split(".")[-1].lower()
-            self.by.setdefault(tail, a)
+            app_id = a.get_id()[:-8] if a.get_id().endswith(".desktop") else a.get_id()
+            cmd = a.get_commandline() or ""
+            if a.get_startup_wm_class():
+                tiers[0].setdefault(a.get_startup_wm_class().lower(), a)
+            m = re.search(r"steam://rungameid/(\d+)", cmd)
+            if m:
+                tiers[0].setdefault(f"steam_app_{m.group(1)}", a)
+            tiers[1].setdefault(app_id.lower(), a)
+            tiers[1].setdefault(app_id.split(".")[-1].lower(), a)   # org.kde.dolphin -> dolphin
+            if "://" not in cmd:
+                exe = os.path.basename(a.get_executable() or "")
+                if exe:
+                    tiers[2].setdefault(exe.lower(), a)
+        self.tiers = tiers
 
     def find(self, cls):
+        if not cls:
+            return None
         c = cls.lower()
-        return self.by.get(c) or self.by.get(c.split(".")[-1]) or self.by.get(c.replace(" ", "-"))
+        for t in self.tiers:
+            for k in (c, c.split(".")[-1], c.replace(" ", "-")):
+                if k in t:
+                    return t[k]
+        return None
 
 
 class Item:
