@@ -25,6 +25,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo
 HOME = Path.home()
 BIN = HOME / ".local" / "bin"
 THEME = str(BIN / "hotaru-theme")
+LOGIN = str(BIN / "hotaru-login")
 WALLPAPER_SH = str(HOME / ".config" / "hypr" / "scripts" / "wallpaper.sh")
 SETTINGS = HOME / ".config" / "hotaru" / "settings.json"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
@@ -380,6 +381,7 @@ class HotaruWindow(Adw.ApplicationWindow):
         ("input", "Input", "input-mouse-symbolic", "page_input"),
         ("displays", "Displays", "monitor-symbolic", "page_displays"),
         ("power", "Power", "battery-good-symbolic", "page_power"),
+        ("login", "Login screen", "system-lock-screen-symbolic", "page_login"),
         ("updates", "Updates", "software-update-available-symbolic", "page_updates"),
         ("capture", "Screenshots", "camera-photo-symbolic", "page_capture"),
         ("apps", "App themes", "preferences-desktop-apps-symbolic", "page_apps"),
@@ -2070,6 +2072,110 @@ class HotaruWindow(Adw.ApplicationWindow):
                 g.add(r)
             page.add(g)
         return page
+
+    # ── login screen (hotaru-login; root steps go through the polkit prompt) ──
+    LOGIN_GREETERS = [
+        ("regreet", "ReGreet", "Hotaru colours on your wallpaper  ·  recommended",
+         "sudo pacman -S greetd greetd-regreet"),
+        ("hyprlogin", "hyprlogin", "Looks like your lock screen  ·  from the AUR, "
+         "falls back to ReGreet if an update breaks it", "paru -S hyprlogin-git"),
+        ("plasma", "Plasma Login Manager", "KDE's login screen, with Hotaru colours",
+         "sudo pacman -S plasma-login-manager"),
+    ]
+
+    def page_login(self):
+        page = Adw.PreferencesPage()
+        try:
+            st = json.loads(sh(LOGIN, "--status") or "{}")
+        except ValueError:
+            st = {}
+        active, have = st.get("active"), st.get("installed", {})
+        busy = getattr(self, "_login_busy", False)
+
+        g = Adw.PreferencesGroup(
+            title="Login screen",
+            description="What you see before you log in. Changing it asks for your password; "
+                        "it shows at the next boot.")
+        first = None
+        for key, title, sub, how in self.LOGIN_GREETERS:
+            ok = have.get(key, False)
+            r = Adw.ActionRow(title=title, subtitle=sub if ok else f"Not installed: {how}",
+                              activatable=ok)
+            chk = Gtk.CheckButton(valign=Gtk.Align.CENTER, active=key == active)
+            if first:
+                chk.set_group(first)
+            first = first or chk
+            r.add_prefix(chk)
+            r.set_activatable_widget(chk)
+            r.set_sensitive(ok and not busy)
+
+            def pick(c, key=key, title=title):
+                if c.get_active() and key != active and not self._loading:
+                    self.login_run(["--use", key], f"{title} shows at the next boot")
+            chk.connect("toggled", pick)
+            g.add(r)
+        page.add(g)
+
+        g = Adw.PreferencesGroup(title="Look")
+        wall = Path(st.get("wallpaper") or "").name
+        r = Adw.ActionRow(title="Update the login screen",
+                          subtitle="Copies the current palette" + (f" and {wall}" if wall else "")
+                          + " - run it after changing the wallpaper or colours")
+        b = Gtk.Button(label="Update", valign=Gtk.Align.CENTER, sensitive=bool(active) and not busy,
+                       css_classes=["suggested-action"])
+        b.connect("clicked", lambda *_: self.login_run([], "Login screen updated"))
+        r.add_suffix(b)
+        g.add(r)
+        if active == "plasma" and st.get("plasma_themed"):
+            r = Adw.ActionRow(title="Plasma without the Hotaru look",
+                              subtitle="Puts /etc/plasmalogin.conf back as it was before Hotaru")
+            b = Gtk.Button(label="Undo", valign=Gtk.Align.CENTER, sensitive=not busy)
+            b.connect("clicked", lambda *_: self.login_run(["--undo"], "Plasma login look restored"))
+            r.add_suffix(b)
+            g.add(r)
+        page.add(g)
+
+        g = Adw.PreferencesGroup(
+            title="If it ever doesn't start",
+            description="Press Ctrl+Alt+F3, log in there and run  hotaru-login --use regreet  "
+                        "(or  --use plasma), then reboot.")
+        page.add(g)
+        return page
+
+    def login_run(self, args, ok_msg):
+        """hotaru-login in the background (pkexec shows the password prompt), then
+        rebuild the page so it shows what is really active."""
+        if getattr(self, "_login_busy", False):
+            return
+        self._login_busy = True
+        self.rebuild("login")
+        self.toast("Waiting for your password…")
+
+        def work():
+            r = subprocess.run([LOGIN, *args], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL)
+            GLib.idle_add(done, r)
+
+        def done(r):
+            self._login_busy = False
+            if r.returncode == 0:
+                self.toast(ok_msg)
+            elif r.returncode in (126, 127):
+                self.toast("Cancelled: nothing changed")
+            else:
+                lines = (r.stderr.strip() or r.stdout.strip()).splitlines()
+                self.toast((lines or ["hotaru-login failed"])[-1].replace("hotaru-login: ", ""))
+            if self.stack.get_visible_child_name() == "login":
+                self.rebuild("login")
+            else:
+                self._loading = True
+                page = self.page_login()
+                self._loading = False
+                self.stack.remove(self.stack.get_child_by_name("login"))
+                self.stack.add_named(page, "login")
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ── desktop ──────────────────────────────────────────────────────────
     def page_desktop(self):
