@@ -1,12 +1,13 @@
 {
   "from_wallpaper": true,
-  "scheme": "scheme-expressive",
+  "scheme": "scheme-vibrant",
   "prefer": "saturation",
   "preset": "kohaku",
   "accent": null,
   "glass": true,
   "app_glass": 0.3,
   "launcher_glass": true,
+  "launcher_position": "top-left",
   "app_themes": {
     "zen": true
   },
