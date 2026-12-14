@@ -825,6 +825,17 @@ class Window(Gtk.ApplicationWindow):
         self.dock.queue_resize()
         self.dock.kick()
 
+    # Hyprland hands out exclusive zones in the order the layers were made: a bar
+    # that (re)starts after the dock would stop short above it. Make the dock
+    # again so it comes last and the bar keeps the full height of the screen.
+    def go_last(self):
+        if self.get_visible():
+            self.set_visible(False)
+            self.set_visible(True)
+            self.dock.queue_resize()
+            self.dock.kick()
+        return False
+
 
 class App(Gtk.Application):
     def __init__(self):
@@ -832,6 +843,7 @@ class App(Gtk.Application):
         self.win = None
         self.stamp = None
         self.refresh_id = 0
+        self.last_id = 0
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -884,10 +896,18 @@ class App(Gtk.Application):
         if line is None:
             GLib.timeout_add_seconds(2, lambda: self.listen() or False)
             return
-        ev = line.split(">>", 1)[0]
+        ev, _, data = line.partition(">>")
         if ev in ("openwindow", "closewindow", "windowtitlev2", "movewindowv2", "changefloatingmode"):
             self.refresh()
+        elif ev == "openlayer" and data == "waybar":
+            if self.last_id:
+                GLib.source_remove(self.last_id)
+            self.last_id = GLib.timeout_add(300, self.go_last)
         stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_event)
+
+    def go_last(self):
+        self.last_id = 0
+        return self.win.go_last()
 
     def refresh(self):
         if self.refresh_id:
