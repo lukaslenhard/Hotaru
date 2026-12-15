@@ -335,6 +335,19 @@ def class_config(cfg, cls):
     return c
 
 
+NOTICE = 0.05   # LED colour change (0-1 per channel) below which a new palette isn't shown
+
+
+def unnoticed(a, b):
+    """True if scene b would look the same as a on the LEDs: same effect and settings,
+    every colour within NOTICE (a new wallpaper in monochrome, or one in a similar hue)."""
+    ka, kb = a.key(), b.key()
+    if (ka[0], ka[3:]) != (kb[0], kb[3:]) or a.base.keys() != b.base.keys() or len(a.cols) != len(b.cols):
+        return False
+    pairs = [(a.base[c], b.base[c]) for c in a.base] + list(zip(a.cols, b.cols))
+    return all(abs(x - y) <= NOTICE for p, q in pairs for x, y in zip(p, q))
+
+
 def palette():
     try:
         pal = json.loads(PALETTE.read_text())
@@ -917,6 +930,12 @@ class Daemon:
             old = self.scene
             if self.trans and not self.trans.done(now):   # mid-transition: from what shows now
                 old = Frozen(self.trans, now, now - self.t0)
+            if (isinstance(old, Scene) and old_cfg["preset"] == cfg["preset"]
+                    and unnoticed(old, new)):
+                # e.g. a new wallpaper in monochrome: the LEDs would show the same colours.
+                # Keep the scene as it is: no transition, nothing written to the devices.
+                self.flags["replay"] = False
+                return
             big = old_cfg["preset"] != cfg["preset"] or old_pal != pal
             kind, dur = (tr["type"], tr["duration"]) if big else ("fade", 0.35)
             if isinstance(old, Scene) and old.key() == new.key():
