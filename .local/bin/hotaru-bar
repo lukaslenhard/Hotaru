@@ -78,7 +78,8 @@ BAR_THEMES = {
               "window#waybar { background: @mantle; border-{inner}: 1px solid @surface; }\n"
               + FLAT.replace("border-color: transparent;", "border-color: transparent; border-radius: 8px;")),
     "glass-strip": ("Glass strip (full width)", False,
-                    "window#waybar { background: alpha(@base, 0.55); border-{inner}: 1px solid alpha(@text, 0.08); }\n"
+                    "window#waybar { background: alpha(@base, 0.55); background-clip: padding-box; "
+                    "border-{outer}: 1px solid transparent; border-{inner}: 1px solid alpha(@text, 0.08); }\n"
                     + FLAT),
     "minimal": ("Minimal (text only)", True, FLAT),
 }
@@ -207,7 +208,8 @@ def apply(bar=None, reload=True):
     (WAYBAR / "bar.jsonc").write_text(bar_jsonc(bar))
     (WAYBAR / "theme.css").write_text(
         f"/* {label}: written by hotaru-bar (Hotaru Settings > Bar) */\n"
-        + css.replace("{inner}", inner)
+        + css.replace("{inner}", inner).replace(
+            "{outer}", {"top": "bottom", "bottom": "top", "left": "right", "right": "left"}.get(inner, "top"))
         + (VERTICAL_CSS + side_css(bar) if vertical(bar) else ""))
     # notifications follow a top or bottom bar; next to a side bar they stay at the top
     try:
