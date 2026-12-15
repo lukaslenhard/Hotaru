@@ -16,13 +16,14 @@ the bar's edit mode; drag icons and widgets to another cell, or another screen.
 
 Configured in ~/.config/hotaru/desktop.json (Hotaru Settings > Desktop):
 
-    "desktop": { "enabled": true,                 # icons and widgets, together
-                 "screens": ["DP-3"] },            # connectors; [] = the largest screen
-    "icons":   { "size": "medium",                # small | medium | large
+    "desktop": { "screens": ["DP-3"] },            # connectors; [] = the largest screen
+    "icons":   { "enabled": true,                 # show the icons
+                 "size": "medium",                # small | medium | large
                  "home": false, "trash": true },   # extra icons
-    "widgets": { "clock": true, "calendar": true, "system": true }
+    "widgets": { "enabled": true,                 # show the widgets
+                 "clock": true, "calendar": true, "system": true }
 
-(Before "desktop" existed, icons and widgets had an "enabled" each: on if either is.)
+(For a while one "desktop.enabled" switched both; if it is false, both stay off.)
 Where everything sits is kept per screen in ~/.local/state/hotaru/desktop-layout.json,
 the top-left cell of each item: { "DP-3": { "notes.txt": [0, 2], "::clock": [21, 0] } }
 """
@@ -67,7 +68,7 @@ LAYOUT = STATE_DIR / "desktop-layout.json"
 OLD_POSITIONS = STATE_DIR / "desktop-icons.json"     # icons only, one screen (before the layout)
 PALETTE = CACHE / "hotaru" / "palette.json"
 DESKTOP = HOME / ".config" / "hotaru" / "desktop.json"
-DEFAULTS = {"enabled": True, "screens": [], "size": "medium", "home": False, "trash": True,
+DEFAULTS = {"enabled": True, "icons": True, "widgets": True, "screens": [], "size": "medium", "home": False, "trash": True,
             "clock": True, "calendar": True, "system": True}
 # icon size, cell width, cell height
 SIZES = {"small": (40, 84, 84), "medium": (56, 100, 104), "large": (72, 120, 128)}
@@ -96,10 +97,10 @@ def config():
     c = dict(DEFAULTS)
     c.update({k: icons[k] for k in ("size", "home", "trash") if k in icons})
     c.update({k: widgets[k] for k in ("clock", "calendar", "system") if k in widgets})
-    if "enabled" in desk:
-        c["enabled"] = bool(desk["enabled"])
-    else:       # icons and widgets used to have a switch each
-        c["enabled"] = bool(icons.get("enabled", True) or widgets.get("enabled", True))
+    both = desk.get("enabled", True) is not False      # the one switch there was for a while
+    c["icons"] = both and bool(icons.get("enabled", True))
+    c["widgets"] = both and bool(widgets.get("enabled", True))
+    c["enabled"] = c["icons"] or c["widgets"]           # the screens' grids exist for either
     screens = desk.get("screens")
     if screens is None and icons.get("monitor"):
         screens = [icons["monitor"]]
@@ -1457,14 +1458,14 @@ class App(Gtk.Application):
                 self.wins[s] = Window(self, m)
                 self.wins[s].present()
         # widgets
-        keys = [k for k, n in WIDGETS.items() if cfg["enabled"] and cfg[n] and (k != "::system" or psutil)]
+        keys = [k for k, n in WIDGETS.items() if cfg["widgets"] and cfg[n] and (k != "::system" or psutil)]
         for k in list(self.wwins):
             if k not in keys:
                 self.wwins.pop(k).destroy()
         for k in keys:
             if k not in self.wwins:
                 self.wwins[k] = WidgetWin(self, k)
-        if old is None or any(old[k] != cfg[k] for k in ("size", "home", "trash")):
+        if old is None or any(old[k] != cfg[k] for k in ("size", "home", "trash", "icons")):
             self.reload()
         else:
             self.relayout()
@@ -1507,7 +1508,8 @@ class App(Gtk.Application):
 
     def reload(self):
         self.reload_id = 0
-        self.entries = read_entries(self.folder, self.cfg, self.sizes[0]) if self.wins else []
+        self.entries = (read_entries(self.folder, self.cfg, self.sizes[0])
+                        if self.wins and self.cfg["icons"] else [])
         self.relayout()
         return False
 

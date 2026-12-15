@@ -2269,21 +2269,22 @@ class HotaruWindow(Adw.ApplicationWindow):
                                  description="The files in your Desktop folder and the widgets, on a grid "
                                              "on the wallpaper, under all windows. Right-click the desktop "
                                              "> Edit desktop to move them around.")
-        # one switch for icons and widgets; it used to be one each (on if either was)
-        on_now = self.d_get("desktop.enabled", None)
-        if on_now is None:
-            on_now = bool(self.d_get("icons.enabled", True) or self.d_get("widgets.enabled", True))
-        on = Adw.SwitchRow(title="Show icons and widgets")
-        on.set_active(bool(on_now))
+        # a switch each; for a while one "desktop.enabled" switched both (false: both off)
+        both = self.d_get("desktop.enabled", True) is not False
+        switches = {}
+        for key, title in (("widgets", "Show widgets"), ("icons", "Show icons")):
+            r = Adw.SwitchRow(title=title)
+            r.set_active(both and bool(self.d_get(f"{key}.enabled", True)))
 
-        def set_on(w, _):
-            if not self._loading:
-                for old in ("icons", "widgets"):
-                    if isinstance(self.desk.get(old), dict):
-                        self.desk[old].pop("enabled", None)
-            self.d_set("desktop.enabled", w.get_active())
-        on.connect("notify::active", set_on)
-        g.add(on)
+            def set_on(w, _, key=key):
+                if self._loading:
+                    return
+                if isinstance(self.desk.get("desktop"), dict):
+                    self.desk["desktop"].pop("enabled", None)
+                self.d_set(f"{key}.enabled", w.get_active())
+            r.connect("notify::active", set_on)
+            switches[key] = r
+            g.add(r)
         rows = []
         mons = self.desk_monitors()
         main = max(mons, key=lambda m: m.get("width", 0) * m.get("height", 0), default={}).get("name")
@@ -2316,27 +2317,35 @@ class HotaruWindow(Adw.ApplicationWindow):
         page.add(g)
 
         g = Adw.PreferencesGroup(title="Widgets")
+        widget_rows = []
         for path, title, sub in (("widgets.clock", "Clock", ""), ("widgets.calendar", "Calendar", ""),
                                  ("widgets.system", "System stats", "CPU, memory, disk, battery")):
             r = self.d_switch(path, True, title, sub)
             g.add(r)
-            rows.append(r)
+            widget_rows.append(r)
         page.add(g)
 
         g = Adw.PreferencesGroup(title="Icons",
                                  description="Double-click opens, drag to arrange, right-click for more.")
+        icon_rows = []
         for r in (self.d_combo("icons.size", "medium", "Icon size",
                                [("small", "Small"), ("medium", "Medium"), ("large", "Large")]),
                   self.d_switch("icons.trash", True, "Trash"),
                   self.d_switch("icons.home", False, "Home folder")):
             g.add(r)
-            rows.append(r)
+            icon_rows.append(r)
         page.add(g)
 
         def sync(*_):
+            w_on, i_on = switches["widgets"].get_active(), switches["icons"].get_active()
             for r in rows:
-                r.set_sensitive(on.get_active())
-        on.connect("notify::active", sync)
+                r.set_sensitive(w_on or i_on)          # screens, edit: for either
+            for r in widget_rows:
+                r.set_sensitive(w_on)
+            for r in icon_rows:
+                r.set_sensitive(i_on)
+        for sw in switches.values():
+            sw.connect("notify::active", sync)
         sync()
 
         g = Adw.PreferencesGroup(title="Tools")

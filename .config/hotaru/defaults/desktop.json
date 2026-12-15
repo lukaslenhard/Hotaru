@@ -50,13 +50,13 @@
   },
   "border_style": "none",
   "desktop": {
-    "enabled": true,
     "screens": []
   },
   "widgets": {
     "clock": true,
     "calendar": true,
-    "system": true
+    "system": true,
+    "enabled": true
   },
   "terminal": {
     "default": "alacritty",
@@ -87,7 +87,8 @@
   },
   "icons": {
     "home": true,
-    "trash": true
+    "trash": true,
+    "enabled": true
   },
   "keys": {
     "remap": {
