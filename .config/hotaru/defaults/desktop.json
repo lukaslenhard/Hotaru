@@ -1,0 +1,98 @@
+{
+  "hypr": {
+    "general.gaps_out": 3,
+    "general.border_size": 0,
+    "decoration.rounding": 15,
+    "decoration.inactive_opacity": 1.0,
+    "decoration.shadow.enabled": true,
+    "animations.enabled": true,
+    "decoration.blur.size": 5,
+    "decoration.blur.passes": 2,
+    "decoration.blur.variant": 8,
+    "general.gaps_in": 3,
+    "decoration.blur.enabled": true,
+    "decoration.blur.noise": 0.03,
+    "decoration.glow.enabled": false,
+    "decoration.blur.vibrancy": 1.0,
+    "decoration.blur.acrylic.bulb": 120,
+    "decoration.blur.acrylic.refraction": 48,
+    "decoration.blur.acrylic.clarity": 0.05,
+    "general.layout": "master",
+    "decoration.dim_inactive": false
+  },
+  "bar": {
+    "theme": "glass-strip",
+    "position": "top",
+    "height": 26,
+    "gap": 6,
+    "layout": {
+      "left": [
+        "custom/launcher",
+        "hyprland/workspaces"
+      ],
+      "center": [
+        "clock"
+      ],
+      "right": [
+        "custom/recording",
+        "tray",
+        "group/sensors",
+        "group/system",
+        "custom/notifications",
+        "custom/updates",
+        "custom/power"
+      ],
+      "hidden": [
+        "hyprland/window",
+        "mpris"
+      ]
+    }
+  },
+  "border_style": "none",
+  "widgets": {
+    "enabled": true,
+    "clock": true,
+    "calendar": true,
+    "system": true
+  },
+  "terminal": {
+    "default": "alacritty",
+    "font": "MesloLGSDZ Nerd Font Mono",
+    "size": 11.0,
+    "weight": "bold",
+    "opacity": 0.3,
+    "padding": 30,
+    "cursor": "underline",
+    "blink": false,
+    "scrollback": 10000,
+    "palette": true
+  },
+  "slideshow": {
+    "enabled": false
+  },
+  "dock": {
+    "pinned": [
+      "::apps",
+      "org.gnome.Nautilus.desktop",
+      "zen.desktop",
+      "Alacritty.desktop"
+    ],
+    "mode": "dodge",
+    "size": 48,
+    "zoom": 1.4,
+    "enabled": true
+  },
+  "icons": {
+    "enabled": false,
+    "home": true
+  },
+  "keys": {
+    "remap": {
+      "SUPER + code:49": {
+        "keys": "SUPER + SHIFT + Return",
+        "desc": "Dropdown terminal"
+      }
+    },
+    "custom": []
+  }
+}

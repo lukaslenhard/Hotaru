@@ -26,7 +26,7 @@ PACKAGES=(
     # screen recording + screenshot editing
     gpu-screen-recorder satty
     # Hotaru's own GTK tools
-    gtk4-layer-shell python-gobject libadwaita python-pillow python-psutil librsvg
+    gtk4-layer-shell python-gobject python-cairo libadwaita python-pillow python-psutil librsvg
     # terminal
     alacritty fish starship fastfetch chafa btop
     # sound, bluetooth, network
@@ -71,6 +71,8 @@ else
     echo "Already checked out in $DOT (update with: dotfiles pull)"
 fi
 export PATH="$HOME/.local/bin:$PATH"
+# Hotaru's default layout (dock, bar, terminal, widgets), unless you already have your own
+[[ -f $HOME/.config/hotaru/desktop.json ]] || cp "$HOME/.config/hotaru/defaults/desktop.json" "$HOME/.config/hotaru/desktop.json" 2>/dev/null || true
 
 # ── system ───────────────────────────────────────────────────────────────
 say "System"
