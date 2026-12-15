@@ -35,6 +35,7 @@ if os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):
 import json  # noqa: E402
 import math  # noqa: E402
 import re  # noqa: E402
+import signal  # noqa: E402
 import socket  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
@@ -109,9 +110,14 @@ BOUNCE_HOP = 0.42                   # seconds per launch hop
 BOUNCE_HOPS = 2                     # at most this many, even if the window is slow to open
 
 # Hyprland has no minimize: a click on the focused app parks its windows on this
-# special workspace (still shown in the dock), the next click brings them back
+# special workspace (still shown in the dock), the next click brings them back.
+# On the way the window floats and shrinks into its icon (the windowsMove spring),
+# is parked once there, and takes back its own size and tiling out of sight; it
+# comes back the same way: from the icon, out to where it was.
 MIN_WS = "special:minimized"
-MIN_FROM = {}                       # window address -> workspace id it came from
+MIN_FROM = {}       # window address -> where it was: {"ws", "floating", "at", "size", "plain"}
+FLY = 300           # ms a window flies into its icon before it is parked
+SETTLE = 450        # ms after that its fade-out is over: it gets its own size back unseen
 
 
 def minimized(c):
@@ -229,6 +235,41 @@ def dispatch_now(lua):
                    stderr=subprocess.DEVNULL, timeout=5)
 
 
+def dispatch_all(luas):
+    """Several dispatches in one request, in order, waiting for them."""
+    if luas:
+        subprocess.run(["hyprctl", "--batch", " ; ".join("dispatch " + d for d in luas)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+
+
+def win_arg(addr):
+    return f'window = "address:{addr}"'
+
+
+def unshrink(addr, rec):
+    """Dispatches that give a window its own place back: tiled again, or its float."""
+    w = win_arg(addr)
+    if rec.get("plain"):
+        return []
+    if not rec.get("floating"):
+        return [f'hl.dsp.window.float({{ action = "disable", {w} }})']
+    (x, y), (sw, sh) = rec["at"], rec["size"]
+    return [f'hl.dsp.window.resize({{ x = {sw}, y = {sh}, {w} }})',
+            f'hl.dsp.window.move({{ x = {x}, y = {y}, {w} }})']
+
+
+def shrink(addr, spot, size):
+    """Dispatches that float a window and fit it into the icon at spot (x, y, icon size)."""
+    x, y, s = spot
+    ww, wh = size
+    k = s / max(ww, wh, 1)
+    tw, th = max(12, round(ww * k)), max(12, round(wh * k))
+    w = win_arg(addr)
+    return [f'hl.dsp.window.float({{ action = "enable", {w} }})',
+            f'hl.dsp.window.resize({{ x = {tw}, y = {th}, {w} }})',
+            f'hl.dsp.window.move({{ x = {round(x - tw / 2)}, y = {round(y - th / 2)}, {w} }})']
+
+
 def active_workspace():
     try:
         return json.loads(hypr_request("j/activeworkspace") or "{}").get("id")
@@ -320,6 +361,7 @@ class Dock(Gtk.Widget):
         self.hide = 0.0              # autohide: 0 = shown, 1 = hidden
         self.hide_target = 0.0
         self.hide_timer = 0
+        self.flights = {}            # window address -> timer of its next minimize step
         self.covered = False         # dodge: a window lies over the dock
         self.game = False            # a fullscreen window (or game) on the dock's screen
         self.tick_id = 0
@@ -842,30 +884,140 @@ class Dock(Gtk.Widget):
             self.start(it)
             return
         act = active_address()
-        shown = [w for w in it.windows if not minimized(w)]
-        hidden = sorted((w for w in it.windows if minimized(w)),
-                        key=lambda c: c.get("focusHistoryID", 99))
+        now = {c["address"]: c for c in clients()}      # it.windows may lag a step behind
+        mine = sorted((now[w["address"]] for w in it.windows if w["address"] in now),
+                      key=lambda c: c.get("focusHistoryID", 99))
+        going = [w for w in mine if w["address"] in self.flights]
+        shown = [w for w in mine if not minimized(w) and w not in going]
+        hidden = [w for w in mine if minimized(w) and w not in going]
+        if going:
+            # still on the way into the dock: turn around
+            self.unminimize(it, going + hidden)
+            return
         if shown and act in [w["address"] for w in shown]:
-            # focused: minimize all of the app's windows
-            for w in shown:
-                MIN_FROM[w["address"]] = (w.get("workspace") or {}).get("id")
-                dispatch_now(f'hl.dsp.window.move({{ workspace = "{MIN_WS}", follow = false, '
-                             f'window = "address:{w["address"]}" }})')
+            self.minimize(it, shown)            # focused: minimize all of the app's windows
             return
         if not shown and hidden:
-            # all minimized: bring them back where they were (or here), focus the last one
-            here = active_workspace()
-            for w in hidden:
-                ws = MIN_FROM.pop(w["address"], None) or here
-                if ws is None:
-                    continue
-                dispatch_now(f'hl.dsp.window.move({{ workspace = {ws}, follow = false, '
-                             f'window = "address:{w["address"]}" }})')
-            dispatch(f'hl.dsp.focus({{ window = "address:{hidden[0]["address"]}" }})')
+            self.unminimize(it, hidden)         # all minimized: bring them back
             return
-        wins = sorted(shown, key=lambda c: c.get("focusHistoryID", 99))
-        if wins:
-            dispatch(f'hl.dsp.focus({{ window = "address:{wins[0]["address"]}" }})')
+        if shown:
+            dispatch(f'hl.dsp.focus({{ window = "address:{shown[0]["address"]}" }})')
+
+    def fly_spots(self, it):
+        """Monitor id -> (x, y, size) windows on that screen fly into: the middle of
+        the item's icon on the dock's screen, the bottom edge's middle elsewhere."""
+        try:
+            mons = json.loads(hypr_request("j/monitors") or "[]")
+            layers = json.loads(hypr_request("j/layers") or "{}")
+        except ValueError:
+            return {}
+        mon = LS.get_monitor(self.win)
+        name = mon.get_connector() if mon else None
+        spots = {}
+        for m in mons:
+            scale = m.get("scale") or 1
+            mw, mh = m.get("width", 0) / scale, m.get("height", 0) / scale
+            if m.get("transform", 0) % 2:
+                mw, mh = mh, mw
+            bottom = m.get("y", 0) + mh
+            spots[m.get("id")] = (m.get("x", 0) + mw / 2, bottom, self.S)
+            me = next((ly for ly in (layers.get(m.get("name")) or {}).get("levels", {}).get("2", [])
+                       if ly.get("namespace") == "hotaru-dock"), None)
+            if m.get("name") == name and me and it in self.items and self.win.get_visible():
+                _, by, _, bh = self.bg
+                spots[m.get("id")] = (me["x"] + it.x + it.w / 2,
+                                      min(me["y"] + by + bh / 2, bottom), self.S * it.s)
+        return spots
+
+    def minimize(self, it, wins):
+        spots = self.fly_spots(it)
+        now, later = [], []
+        for w in wins:
+            a = w["address"]
+            plain = bool(w.get("fullscreen") or w.get("grouped") or w.get("pinned"))
+            MIN_FROM[a] = {"ws": (w.get("workspace") or {}).get("id"),
+                           "floating": bool(w.get("floating")), "plain": plain,
+                           "at": w.get("at"), "size": w.get("size")}
+            spot = spots.get(w.get("monitor"))
+            if plain or spot is None or not w.get("size"):
+                # nothing to fly: straight onto the shelf
+                now.append(f'hl.dsp.window.move({{ workspace = "{MIN_WS}", follow = false, '
+                           f'{win_arg(a)} }})')
+                MIN_FROM[a]["plain"] = True
+                continue
+            now += shrink(a, spot, w["size"])
+            later.append(a)
+        dispatch_all(now)
+        for a in later:
+            self.flights[a] = GLib.timeout_add(FLY, self.park, a)
+
+    def park(self, a):
+        """Arrived at the icon: onto the shelf, then (out of sight) its own size back."""
+        dispatch_now(f'hl.dsp.window.move({{ workspace = "{MIN_WS}", follow = false, {win_arg(a)} }})')
+        self.flights[a] = GLib.timeout_add(SETTLE, self.settle, a)
+        return False
+
+    def settle(self, a):
+        self.flights.pop(a, None)
+        if a in MIN_FROM:
+            dispatch_all(unshrink(a, MIN_FROM[a]))
+        return False
+
+    def land_all(self):
+        """Quitting with windows on the way: park them and give them their size back now."""
+        cmds = []
+        for a, sid in list(self.flights.items()):
+            GLib.source_remove(sid)
+            cmds.append(f'hl.dsp.window.move({{ workspace = "{MIN_WS}", follow = false, {win_arg(a)} }})')
+            cmds += unshrink(a, MIN_FROM.get(a) or {"plain": True})
+        self.flights.clear()
+        dispatch_all(cmds)
+
+    def unminimize(self, it, wins):
+        """Back where each window was (or here, if the dock has forgotten), out of the
+        icon; focus the one used last."""
+        here = active_workspace()
+        try:
+            ws_mon = {w.get("id"): w.get("monitorID")
+                      for w in json.loads(hypr_request("j/workspaces") or "[]")}
+            act_mon = json.loads(hypr_request("j/activeworkspace") or "{}").get("monitorID")
+        except ValueError:
+            ws_mon, act_mon = {}, None
+        spots = self.fly_spots(it)
+        prep, cmds = [], []
+        for w in wins:
+            a = w["address"]
+            sid = self.flights.pop(a, None)
+            if sid:
+                GLib.source_remove(sid)
+            rec = MIN_FROM.pop(a, None)
+            if rec is None:
+                # the dock restarted since: its own size is back already; a tiny float
+                # is one caught halfway, tile it
+                size = w.get("size") or [0, 0]
+                rec = {"ws": None, "at": w.get("at"), "size": size,
+                       "floating": bool(w.get("floating")) and min(size) >= 100,
+                       "plain": bool(w.get("fullscreen") or w.get("grouped") or w.get("pinned"))}
+            ws = rec["ws"] or here
+            if ws is None:
+                continue
+            if minimized(w):
+                spot = spots.get(ws_mon.get(ws, act_mon))
+                if spot and not rec["plain"] and rec.get("size"):
+                    # out of sight: at once (no_anim) small on the icon, then onto the workspace
+                    prep += [f'hl.dsp.window.set_prop({{ prop = "no_anim", value = "1", {win_arg(a)} }})',
+                             *shrink(a, spot, rec["size"])]
+                    cmds.append(f'hl.dsp.window.set_prop({{ prop = "no_anim", value = "0", {win_arg(a)} }})')
+                cmds.append(f'hl.dsp.window.move({{ workspace = {ws}, follow = false, {win_arg(a)} }})')
+            cmds += unshrink(a, rec)
+        if cmds:
+            cmds.append(f'hl.dsp.focus({{ {win_arg(wins[0]["address"])} }})')
+        if not prep:
+            dispatch_all(cmds)
+            return
+        # Hyprland only takes no_anim to heart on its next frame: give it two
+        dispatch_all(prep)
+        GLib.timeout_add(35, lambda: dispatch_all(cmds) or False)
 
     def actions(self):
         grp = Gio.SimpleActionGroup()
@@ -1040,6 +1192,18 @@ class App(Gtk.Application):
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.hold()
+        try:
+            from gi.repository import GLibUnix
+            on_signal = GLibUnix.signal_add
+        except ImportError:
+            on_signal = GLib.unix_signal_add
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):   # leave no window mid-flight
+            on_signal(GLib.PRIORITY_DEFAULT, sig, lambda: self.quit() or False)
+
+    def do_shutdown(self):
+        if self.win:
+            self.win.dock.land_all()
+        Gtk.Application.do_shutdown(self)
 
     def do_activate(self):
         if self.win:
