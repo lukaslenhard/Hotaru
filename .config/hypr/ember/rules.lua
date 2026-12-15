@@ -96,7 +96,7 @@ local glass_layers = {
     { ns = "logout_dialog",              ignore = 0.0  },   -- wlogout
     { ns = "hotaru-shot",                ignore = 0.10 },   -- screenshot popup (hotaru-shot)
     { ns = "hotaru-overview",            ignore = 0.0  },   -- workspace overview (hotaru-overview)
-    { ns = "hotaru-widgets",             ignore = 0.10 },   -- desktop widgets (hotaru-widgets)
+    { ns = "hotaru-widgets",             ignore = 0.10 },   -- desktop widgets (hotaru-desktop)
     { ns = "hotaru-keys",                ignore = 0.0  },   -- shortcut sheet, SUPER+H (hotaru-keys)
     { ns = "hotaru-wallpaper",           ignore = 0.0  },   -- wallpaper picker, SUPER+SHIFT+W (hotaru-wallpaper)
     { ns = "hotaru-bar-edit",            ignore = 0.50 },   -- bar edit mode: glass on the bar copy + card only, not the dimmed screen
@@ -142,6 +142,12 @@ hl.layer_rule({
 hl.layer_rule({
     name  = "desktop-anim",
     match = { namespace = "^hotaru-desktop$" },
+    animation = "fade",
+})
+
+hl.layer_rule({
+    name  = "desktop-edit-anim",
+    match = { namespace = "^hotaru-desktop-edit$" },
     animation = "fade",
 })
 

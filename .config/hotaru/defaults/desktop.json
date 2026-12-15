@@ -49,8 +49,11 @@
     }
   },
   "border_style": "none",
-  "widgets": {
+  "desktop": {
     "enabled": true,
+    "screens": []
+  },
+  "widgets": {
     "clock": true,
     "calendar": true,
     "system": true
@@ -83,7 +86,6 @@
     "enabled": true
   },
   "icons": {
-    "enabled": true,
     "home": true,
     "trash": true
   },

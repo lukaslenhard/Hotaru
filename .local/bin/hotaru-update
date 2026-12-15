@@ -37,7 +37,7 @@ LOCAL_FILES=(
     .config/gtk-4.0/hotaru.css
 )
 # long-running Hotaru tools: restarted after an update that changed them
-DAEMONS=("hotaru-flyout --daemon" hotaru-daemon hotaru-widgets hotaru-desktop hotaru-dock hotaru-gamemode)
+DAEMONS=("hotaru-flyout --daemon" hotaru-daemon hotaru-desktop hotaru-dock hotaru-gamemode)
 
 conf() { local v; v=$(jq -r ".updates.$1 // empty" "$DESK" 2>/dev/null); echo "${v:-$2}"; }
 bar()  { pkill -RTMIN+10 -x waybar 2>/dev/null || true; }

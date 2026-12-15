@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
-"""hotaru-desktop 蛍: icons for the files in ~/Desktop, on the wallpaper.
+"""hotaru-desktop 蛍: the desktop. Icons for the files in ~/Desktop and the clock,
+calendar and system stats widgets, on one grid on the wallpaper of each chosen screen.
 
-Double-click opens, drag moves them around (or out into another app, or onto a
+Double-click opens, drag moves icons around (or out into another app, or onto a
 folder or the trash), files dragged in from other apps are copied to ~/Desktop.
 Right-click an icon or the empty desktop for more. Keys: Enter opens, F2
 renames, Delete moves to the trash, Ctrl+A selects all, Ctrl+C / Ctrl+V copy
 and paste files.
 
+Right-click > Edit desktop (or `hotaru-desktop --edit`): everything wiggles, as in
+the bar's edit mode; drag icons and widgets to another cell, or another screen.
+
+    Enter / Done / click empty space   keep it (so does --edit again)
+    Esc / Cancel                       leave everything as it was
+
 Configured in ~/.config/hotaru/desktop.json (Hotaru Settings > Desktop):
 
-    "icons": { "enabled": true, "size": "medium",       # small | medium | large
-               "home": false, "trash": true,           # extra icons
-               "monitor": "" }                          # connector, "" = the largest
+    "desktop": { "enabled": true,                 # icons and widgets, together
+                 "screens": ["DP-3"] },            # connectors; [] = the largest screen
+    "icons":   { "size": "medium",                # small | medium | large
+                 "home": false, "trash": true },   # extra icons
+    "widgets": { "clock": true, "calendar": true, "system": true }
 
-Where each icon sits is kept in ~/.local/state/hotaru/desktop-icons.json.
+(Before "desktop" existed, icons and widgets had an "enabled" each: on if either is.)
+Where everything sits is kept per screen in ~/.local/state/hotaru/desktop-layout.json,
+the top-left cell of each item: { "DP-3": { "notes.txt": [0, 2], "::clock": [21, 0] } }
 """
 import os
 import sys
@@ -25,26 +36,39 @@ if os.path.exists(_LS) and _LS not in os.environ.get("LD_PRELOAD", ""):
     os.environ["LD_PRELOAD"] = f"{_LS} {os.environ.get('LD_PRELOAD', '')}".strip()
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
+import calendar  # noqa: E402
+import datetime as dt  # noqa: E402
 import json  # noqa: E402
+import math  # noqa: E402
 import subprocess  # noqa: E402
+import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
+import cairo  # noqa: E402
 import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("Graphene", "1.0")
 gi.require_version("Gtk4LayerShell", "1.0")
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gtk  # noqa: E402
 from gi.repository import Gtk4LayerShell as LS  # noqa: E402
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 HOME = Path.home()
 BIN = HOME / ".local" / "bin"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local" / "state")) / "hotaru"
-POSITIONS = STATE_DIR / "desktop-icons.json"
+LAYOUT = STATE_DIR / "desktop-layout.json"
+OLD_POSITIONS = STATE_DIR / "desktop-icons.json"     # icons only, one screen (before the layout)
 PALETTE = CACHE / "hotaru" / "palette.json"
 DESKTOP = HOME / ".config" / "hotaru" / "desktop.json"
-DEFAULTS = {"enabled": True, "size": "medium", "home": False, "trash": True, "monitor": ""}
+DEFAULTS = {"enabled": True, "screens": [], "size": "medium", "home": False, "trash": True,
+            "clock": True, "calendar": True, "system": True}
 # icon size, cell width, cell height
 SIZES = {"small": (40, 84, 84), "medium": (56, 100, 104), "large": (72, 120, 128)}
 PAD = 14                      # space between the screen edge and the grid
@@ -52,6 +76,7 @@ ATTRS = ("standard::display-name,standard::edit-name,standard::icon,standard::co
          "standard::is-hidden,standard::is-backup,standard::type,standard::size,"
          "thumbnail::path,time::modified,trash::item-count")
 HOME_KEY, TRASH_KEY = "::home", "::trash"
+WIDGETS = {"::clock": "clock", "::calendar": "calendar", "::system": "system"}   # key -> config name
 
 
 def desktop_dir():
@@ -63,10 +88,22 @@ def desktop_dir():
 
 def config():
     try:
-        c = json.loads(DESKTOP.read_text()).get("icons") or {}
+        d = json.loads(DESKTOP.read_text())
     except (OSError, ValueError):
-        c = {}
-    c = {**DEFAULTS, **c}
+        d = {}
+    icons, widgets, desk = (d.get(k) if isinstance(d.get(k), dict) else {}
+                            for k in ("icons", "widgets", "desktop"))
+    c = dict(DEFAULTS)
+    c.update({k: icons[k] for k in ("size", "home", "trash") if k in icons})
+    c.update({k: widgets[k] for k in ("clock", "calendar", "system") if k in widgets})
+    if "enabled" in desk:
+        c["enabled"] = bool(desk["enabled"])
+    else:       # icons and widgets used to have a switch each
+        c["enabled"] = bool(icons.get("enabled", True) or widgets.get("enabled", True))
+    screens = desk.get("screens")
+    if screens is None and icons.get("monitor"):
+        screens = [icons["monitor"]]
+    c["screens"] = [s for s in screens or [] if isinstance(s, str)]
     if c["size"] not in SIZES:
         c["size"] = "medium"
     return c
@@ -74,7 +111,7 @@ def config():
 
 def palette():
     p = {"base": "0b0a0f", "mantle": "121117", "surface": "1e1c24", "text": "e6dfcb",
-         "subtext": "8a8372", "ember": "d0a06a", "gold": "e0b050", "red": "d0685a"}
+         "subtext": "8a8372", "ember": "d0a06a", "gold": "e0b050", "red": "d0685a", "sage": "9db07a"}
     try:
         p.update(json.loads(PALETTE.read_text()))
     except (OSError, ValueError):
@@ -85,36 +122,165 @@ def palette():
 def css(p):
     def a(h, alpha):
         return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
+    acc = p["ember"]
     return f"""
-    window.desktop {{ background: transparent; }}
+    window.desktop, window.widgetwin {{ background: transparent; }}
     window.desktop * {{ font-family: "Noto Sans", sans-serif; }}
     .icon {{ border-radius: 12px; padding: 6px 4px 5px; border: 1px solid transparent;
              transition: background 120ms ease, border-color 120ms ease; }}
     .icon:hover {{ background: {a(p['text'], 0.09)}; }}
-    .icon.selected {{ background: {a(p['ember'], 0.30)}; border-color: {a(p['ember'], 0.55)}; }}
-    .icon.drop {{ background: {a(p['ember'], 0.45)}; border-color: #{p['ember']}; }}
+    .icon.selected {{ background: {a(acc, 0.30)}; border-color: {a(acc, 0.55)}; }}
+    .icon.drop {{ background: {a(acc, 0.45)}; border-color: #{acc}; }}
     .icon.moving {{ opacity: 0.45; }}
     .icon label {{ color: #ffffff; font-size: 9.5pt; font-weight: 500;
                    text-shadow: 0 1px 2px rgba(0,0,0,0.95), 0 0 6px rgba(0,0,0,0.7); }}
     .icon image {{ -gtk-icon-shadow: 0 2px 6px rgba(0,0,0,0.45); }}
-    .band {{ background: {a(p['ember'], 0.16)}; border: 1px solid {a(p['ember'], 0.7)};
+    .band {{ background: {a(acc, 0.16)}; border: 1px solid {a(acc, 0.7)};
              border-radius: 6px; }}
     .rename {{ padding: 6px; }}
+
+    /* widgets (layer hotaru-widgets is blurred with ignore_alpha 0.10: no outer
+       box-shadows and no text-shadow above ~10% alpha, the blur smears them into boxes) */
+    .widget, .widget * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif;
+                          color: #{p['text']}; }}
+    .widget .clock {{ font-size: 76pt; font-weight: 200; letter-spacing: -3px;
+              text-shadow: 0 0 6px {a(acc, 0.22)}, 0 0 28px {a(acc, 0.08)}; }}
+    .widget .date {{ font-size: 10.5pt; font-weight: 700; letter-spacing: 3px; color: #{acc};
+             text-shadow: 0 0 10px {a(acc, 0.08)}; margin-left: 4px; }}
+    .widget.card {{ background: linear-gradient(160deg, {a(p['text'], 0.06)}, {a(p['base'], 0.22)});
+             border: 1px solid {a(p['text'], 0.10)}; border-radius: 24px; padding: 18px 20px;
+             box-shadow: inset 0 1px {a(p['text'], 0.08)}; }}
+    .widget .month {{ font-weight: 700; font-size: 10pt; letter-spacing: 2px; color: #{acc}; }}
+    .widget .year {{ font-size: 10pt; letter-spacing: 2px; color: #{p['subtext']}; }}
+    .widget .wd {{ color: {a(p['subtext'], 0.9)}; font-size: 8pt; font-weight: 700; letter-spacing: 1px; }}
+    .widget .wd.weekend {{ color: {a(p['subtext'], 0.55)}; }}
+    .widget .day {{ font-size: 9.5pt; min-width: 32px; min-height: 28px; border-radius: 14px; }}
+    .widget .day.weekend {{ color: {a(p['text'], 0.6)}; }}
+    .widget .day.other {{ color: {a(p['subtext'], 0.35)}; }}
+    .widget .day.today {{ background: #{acc}; color: #{p['base']}; font-weight: 800;
+                  box-shadow: 0 0 14px {a(acc, 0.6)}, 0 0 4px {a(acc, 0.9)}; }}
+    .widget .stat-name {{ color: {a(p['text'], 0.75)}; font-size: 9pt; font-weight: 600; }}
+    .widget .stat-value {{ font-size: 9pt; font-weight: 700; font-feature-settings: "tnum"; }}
+    .widget .glyph {{ font-family: "MesloLGM Nerd Font Propo"; font-size: 11pt; color: #{acc}; min-width: 20px;
+              text-shadow: 0 0 6px {a(acc, 0.08)}; }}
+    .widget levelbar trough {{ background: {a(p['text'], 0.08)}; border-radius: 2px; min-height: 4px;
+                       border: none; padding: 0; }}
+    .widget levelbar block {{ border-radius: 2px; min-height: 4px; border: none; }}
+    .widget levelbar block.filled {{ background: linear-gradient(90deg, {a(acc, 0.55)}, #{acc});
+                             box-shadow: 0 0 8px {a(acc, 0.55)}; }}
+    .widget levelbar block.empty {{ background: transparent; }}
+    .widget levelbar.hot block.filled {{ background: #{p['red']}; box-shadow: 0 0 8px {a(p['red'], 0.6)}; }}
+
+    /* edit mode: as hotaru-bar-edit */
+    window.edit {{ background: {a(p['base'], 0.35)}; }}
+    window.edit * {{ font-family: "Noto Sans", sans-serif; }}
+    .dragging {{ opacity: 0.25; }}
+    .slot {{ border: 2px dashed {a(acc, 0.8)}; background: {a(acc, 0.14)}; border-radius: 16px; }}
+    .cellgrid {{ border: 1px dashed {a(p['text'], 0.12)}; border-radius: 12px; }}
+    .editcard, .editcard * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; }}
+    .editcard {{ background: {a(p['base'], 0.92)}; border: 1px solid {a(p['text'], 0.10)};
+             border-radius: 22px; padding: 20px; color: #{p['text']}; }}
+    .editcard .title {{ font-size: 14pt; font-weight: 800; color: #{acc}; }}
+    .editcard .hint {{ color: #{p['subtext']}; font-size: 10pt; }}
+    button.act {{ background: {a(p['surface'], 0.9)}; border: 1px solid {a(p['text'], 0.08)};
+             border-radius: 12px; padding: 6px 14px; color: #{p['text']}; box-shadow: none; }}
+    button.act:hover {{ background: {a(acc, 0.25)}; }}
+    button.act.primary {{ background: #{acc}; color: #{p['base']}; font-weight: 700; }}
     """
 
 
-def load_positions():
+def main_monitor(mons):
+    """The biggest screen: the desktop belongs on the main display, not a side one."""
+    return max(mons, key=lambda m: m.get_geometry().width * m.get_geometry().height, default=None)
+
+
+def load_layout():
     try:
-        return {k: tuple(v) for k, v in json.loads(POSITIONS.read_text()).items()}
-    except (OSError, ValueError, TypeError):
+        raw = json.loads(LAYOUT.read_text())
+        return {s: {k: tuple(v) for k, v in cells.items()} for s, cells in raw.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:        # the icons' cells from before: "" = the home screen
+        return {"": {k: tuple(v) for k, v in json.loads(OLD_POSITIONS.read_text()).items()}}
+    except (OSError, ValueError, TypeError, AttributeError):
         return {}
 
 
-def save_positions(pos):
+def save_layout(layout):
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = POSITIONS.with_suffix(".tmp")
-    tmp.write_text(json.dumps({k: list(v) for k, v in sorted(pos.items())}, indent=1))
-    tmp.replace(POSITIONS)
+    tmp = LAYOUT.with_suffix(".tmp")
+    tmp.write_text(json.dumps({s: {k: list(v) for k, v in sorted(cells.items())}
+                               for s, cells in sorted(layout.items())}, indent=1))
+    tmp.replace(LAYOUT)
+
+
+def rect(c, r, w, h):
+    return {(c + i, r + j) for i in range(w) for j in range(h)}
+
+
+def lay_out(keys, spans, grids, saved, widget_keys):
+    """Where everything goes: {key: (screen, col, row)} (its top-left cell).
+
+    keys: in order of precedence; spans: {key: (cols, rows)} it covers;
+    grids: {screen: (cols, rows)}, the first one is the home screen;
+    saved: {screen: {key: (col, row)}} ("" = the home screen).
+    An item keeps its saved cell if that is on a shown screen and free; the rest go
+    to the first free place: widgets top right, stacked down; icons top left, down
+    the columns. Nothing overlaps unless there is no room left at all."""
+    screens = list(grids)
+    used = {s: set() for s in screens}
+    out = {}
+
+    def fits(s, c, r, w, h):
+        cols, rows = grids[s]
+        return c >= 0 and r >= 0 and c + w <= cols and r + h <= rows and not rect(c, r, w, h) & used[s]
+
+    def take(k, s, c, r):
+        used[s] |= rect(c, r, *spans[k])
+        out[k] = (s, c, r)
+
+    for k in keys:
+        for s in screens:
+            cell = saved.get(s, {}).get(k) or (saved.get("", {}).get(k) if s == screens[0] else None)
+            if cell and fits(s, cell[0], cell[1], *spans[k]):
+                take(k, s, cell[0], cell[1])
+                break
+    for k in keys:
+        if k in out:
+            continue
+        w, h = spans[k]
+        for s in screens:
+            cols, rows = grids[s]
+            if k in widget_keys:
+                spots = ((c, r) for c in range(cols - w, -1, -1) for r in range(rows - h + 1))
+            else:
+                spots = ((c, r) for c in range(cols) for r in range(rows))
+            spot = next((p for p in spots if fits(s, p[0], p[1], w, h)), None)
+            if spot:
+                take(k, s, *spot)
+                break
+        else:
+            out[k] = (screens[0], 0, 0)
+    return out
+
+
+def nearest_free(k, s, c, r, place, spans, grid):
+    """The free spot for k on screen s nearest to (c, r), or None. place: {key: (screen, c, r)}."""
+    w, h = spans[k]
+    cols, rows = grid
+    used = set()
+    for kk, (ss, cc, rr) in place.items():
+        if kk != k and ss == s:
+            used |= rect(cc, rr, *spans.get(kk, (1, 1)))
+    best = None
+    for cc in range(cols - w + 1):
+        for rr in range(rows - h + 1):
+            if rect(cc, rr, w, h) & used:
+                continue
+            d = abs(cc - c) * 1.3 + abs(rr - r)
+            if best is None or d < best[0]:
+                best = (d, (cc, rr))
+    return best[1] if best else None
 
 
 def unique_child(folder: Path, name):
@@ -238,6 +404,184 @@ class Icon(Gtk.Box):
         self.label.set_ellipsize(0 if on else 3)
 
 
+
+# ── widgets ──────────────────────────────────────────────────────────────
+def has_battery():
+    """A real (laptop) battery; psutil also reports wireless mice and controllers."""
+    return any(Path("/sys/class/power_supply").glob("BAT*"))
+
+
+class Clock(Gtk.Box):
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["widget"])
+        self.time = Gtk.Label(css_classes=["clock"], xalign=0)
+        self.date = Gtk.Label(css_classes=["date"], xalign=0)
+        self.append(self.time)
+        self.append(self.date)
+        self.tick()
+
+    def tick(self):
+        now = dt.datetime.now()
+        self.time.set_label(now.strftime("%H:%M"))
+        self.date.set_label(now.strftime("%A  ·  %-d %B").upper())
+
+
+class Calendar(Gtk.Box):
+    def __init__(self):
+        super().__init__(css_classes=["widget", "card"], valign=Gtk.Align.START)
+        self.day = None
+        self.tick()
+
+    def tick(self):
+        today = dt.date.today()
+        if today == self.day:
+            return
+        self.day = today
+        while (c := self.get_first_child()) is not None:
+            self.remove(c)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        head = Gtk.Box(spacing=8)
+        head.append(Gtk.Label(label=today.strftime("%B").upper(), css_classes=["month"], xalign=0))
+        head.append(Gtk.Label(label=today.strftime("%Y"), css_classes=["year"], xalign=0))
+        box.append(head)
+        grid = Gtk.Grid(column_spacing=1, row_spacing=1)
+        for i, name in enumerate(calendar.day_abbr):
+            grid.attach(Gtk.Label(label=name[:2].upper(), css_classes=["wd"] + (["weekend"] if i >= 5 else [])),
+                        i, 0, 1, 1)
+        cal = calendar.Calendar(firstweekday=0)
+        for r, week in enumerate(cal.monthdatescalendar(today.year, today.month), start=1):
+            for c, d in enumerate(week):
+                cls = (["day"] + (["today"] if d == today else []) + (["weekend"] if c >= 5 else [])
+                       + (["other"] if d.month != today.month else []))
+                grid.attach(Gtk.Label(label=str(d.day), css_classes=cls), c, r, 1, 1)
+        box.append(grid)
+        self.append(box)
+
+
+class System(Gtk.Box):
+    EVERY = 3.0     # seconds between readings
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["widget", "card"],
+                         valign=Gtk.Align.START)
+        self.stats, self.last = {}, 0.0
+        rows = [("cpu", "󰻠", "CPU"), ("mem", "󰍛", "Memory"), ("disk", "󰋊", "Disk")]
+        if has_battery() and psutil.sensors_battery():
+            rows.append(("bat", "󰁹", "Battery"))
+        for key, icon, name in rows:
+            value = Gtk.Label(css_classes=["stat-value"], xalign=1)
+            bar = Gtk.LevelBar(min_value=0, max_value=100, hexpand=True)
+            head = Gtk.Box(spacing=6)
+            head.append(Gtk.Label(label=icon, css_classes=["glyph"]))
+            head.append(Gtk.Label(label=name, css_classes=["stat-name"], xalign=0, hexpand=True))
+            head.append(value)
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            row.append(head)
+            row.append(bar)
+            self.append(row)
+            self.stats[key] = (value, bar)
+        self.set_size_request(268, -1)
+        self.tick()
+
+    def tick(self):
+        if time.monotonic() - self.last < self.EVERY - 0.1:
+            return
+        self.last = time.monotonic()
+        vals = {"cpu": psutil.cpu_percent(), "mem": psutil.virtual_memory().percent,
+                "disk": psutil.disk_usage("/").percent}
+        bat = psutil.sensors_battery() if "bat" in self.stats else None
+        if bat:
+            vals["bat"] = bat.percent
+        for key, (label, bar) in self.stats.items():
+            v = vals.get(key, 0)
+            text = f"{v:.0f}%"
+            if key == "mem":
+                m = psutil.virtual_memory()
+                text = f"{m.used / 2**30:.1f} / {m.total / 2**30:.0f} GB"
+            elif key == "disk":
+                d = psutil.disk_usage("/")
+                text = f"{d.free / 2**30:.0f} GB free"
+            elif key == "bat" and bat:
+                text = f"{v:.0f}%" + ("  󰂄" if bat.power_plugged else "")
+            label.set_label(text)
+            bar.set_value(v)
+            hot = (key != "bat" and v > 90) or (key == "bat" and v < 15 and not bat.power_plugged)
+            (bar.add_css_class if hot else bar.remove_css_class)("hot")
+
+
+WIDGET_CLASSES = {"::clock": Clock, "::calendar": Calendar, "::system": System}
+
+
+def natural(widget):
+    _, w, _, _ = widget.measure(Gtk.Orientation.HORIZONTAL, -1)
+    _, h, _, _ = widget.measure(Gtk.Orientation.VERTICAL, w)
+    return w, h
+
+
+class WidgetWin(Gtk.Window):
+    """One widget, a layer surface of its own so the compositor blurs behind its glass
+    (namespace hotaru-widgets) but not behind the icons. Clicks go through it to the
+    desktop under it."""
+
+    def __init__(self, app, key):
+        super().__init__(application=app, decorated=False, css_classes=["widgetwin"])
+        LS.init_for_window(self)
+        LS.set_layer(self, LS.Layer.BOTTOM)
+        LS.set_namespace(self, "hotaru-widgets")
+        LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+        LS.set_exclusive_zone(self, 0)               # same origin as the desktop's grid
+        LS.set_anchor(self, LS.Edge.TOP, True)
+        LS.set_anchor(self, LS.Edge.LEFT, True)
+        self.key, self.mon = key, None
+        self.content = WIDGET_CLASSES[key]()
+        self.set_child(self.content)
+        self.connect("realize", lambda w: w.get_surface().set_input_region(cairo.Region()))
+
+    def put(self, mon, x, y):
+        LS.set_margin(self, LS.Edge.LEFT, int(x))
+        LS.set_margin(self, LS.Edge.TOP, int(y))
+        if mon is not self.mon:
+            if self.get_visible():
+                self.set_visible(False)              # a layer surface moves monitor on remap
+            LS.set_monitor(self, mon)
+            self.mon = mon
+        if not self.get_visible():
+            self.present()
+
+
+class Wiggle(Gtk.Widget):
+    """From hotaru-bar-edit (kept in step with it): GTK's CSS parses transform/animation
+    but doesn't apply them to widgets, so the rotation is done by hand. Big items rock
+    less: their ends move ~3px at most."""
+    PERIOD = 0.30   # seconds per rock
+
+    def __init__(self, child, phase):
+        super().__init__()
+        self.set_layout_manager(Gtk.BinLayout())
+        child.set_parent(self)
+        self.child, self.phase, self.still = child, phase, False
+        self.add_tick_callback(lambda w, _clock: (w.queue_draw(), True)[1])
+
+    def do_snapshot(self, snapshot):
+        w, h = self.get_width(), self.get_height()
+        amplitude = min(6.0, max(0.6, math.degrees(math.atan(3.0 / (max(w, h) / 2 or 1)))))
+        t = GLib.get_monotonic_time() / 1e6
+        wave = 2 * math.pi * t / self.PERIOD + self.phase
+        angle = 0.0 if self.still else amplitude * math.sin(wave)
+        bob = 0.0 if self.still else 0.9 * math.cos(wave)
+        snapshot.save()
+        snapshot.translate(Graphene.Point().init(w / 2, h / 2 + bob))
+        snapshot.rotate(angle)
+        snapshot.translate(Graphene.Point().init(-w / 2, -h / 2))
+        self.snapshot_child(self.child, snapshot)
+        snapshot.restore()
+
+    def do_dispose(self):
+        if self.child is not None:
+            self.child.unparent()
+            self.child = None
+
+
 class Desk(Gtk.Fixed):
     """The grid. Gtk.Fixed can't tell its size, so a drawing area under it does."""
 
@@ -257,10 +601,26 @@ class Desk(Gtk.Fixed):
             GLib.idle_add(self.on_resize)
 
 
+def grid_of(size, sizes):
+    w, h = size
+    _, cw, ch = sizes
+    return max(1, (w - 2 * PAD) // cw), max(1, (h - 2 * PAD) // ch)
+
+
+def item_xy(sizes, c, r, span, nat):
+    """Where an item's widget goes for its top-left cell: icons as they always were,
+    widgets in the middle of the cells they cover."""
+    _, cw, ch = sizes
+    if span is None:
+        return PAD + c * cw + 4, PAD + r * ch
+    return PAD + c * cw + max(0, (span[0] * cw - nat[0]) // 2), PAD + r * ch + max(0, (span[1] * ch - nat[1]) // 2)
+
+
+# ── one screen's desktop ─────────────────────────────────────────────────
 class Window(Gtk.ApplicationWindow):
-    def __init__(self, app):
+    def __init__(self, app, mon):
         super().__init__(application=app, decorated=False, css_classes=["desktop"])
-        self.app = app
+        self.app, self.mon, self.screen = app, mon, mon.get_connector()
         LS.init_for_window(self)
         LS.set_layer(self, LS.Layer.BOTTOM)       # over the wallpaper, under every window
         LS.set_namespace(self, "hotaru-desktop")
@@ -268,21 +628,19 @@ class Window(Gtk.ApplicationWindow):
         LS.set_exclusive_zone(self, 0)            # keeps clear of the bar
         for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
             LS.set_anchor(self, e, True)
+        LS.set_monitor(self, mon)
 
-        self.folder = desktop_dir()
-        self.cfg = config()
-        self.sizes = SIZES[self.cfg["size"]]
-        self.positions = load_positions()
+        self.folder = app.folder
         self.icons = {}                            # key -> Icon
-        self.cells = {}                            # key -> (col, row)
+        self.cells = {}                            # key -> (col, row), icons on this screen
+        self.blocked = set()                       # cells the widgets cover
         self.selected = set()
-        self.dragging = None                       # keys being dragged from here
-        self.grab = (0, 0, None)                   # offset in the grabbed icon, its key
         self.band = None
         self.drop_icon = None
         self.menu = None
+        self.press_key = None
 
-        self.desk = Desk(self.layout)
+        self.desk = Desk(app.relayout)
         self.set_child(self.desk.root)
 
         click = Gtk.GestureClick(button=0)
@@ -302,110 +660,38 @@ class Window(Gtk.ApplicationWindow):
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.on_key)
         self.add_controller(keys)
-
         self.actions()
-        self.monitor = Gio.File.new_for_path(str(self.folder)).monitor_directory(
-            Gio.FileMonitorFlags.WATCH_MOVES, None)
-        self.monitor.connect("changed", self.queue_reload)
-        self.trash_mon = None
-        try:
-            self.trash_mon = Gio.File.new_for_uri("trash:///").monitor_directory(Gio.FileMonitorFlags.NONE, None)
-            self.trash_mon.connect("changed", self.queue_reload)
-        except GLib.Error:
-            pass
-        self.reload_id = 0
-        self.apply_config(self.cfg, first=True)
 
-    # ── config, monitor ──────────────────────────────────────────────────
-    def pick_monitor(self):
-        mons = list(Gdk.Display.get_default().get_monitors())
-        if not mons:
-            return None
-        want = self.cfg["monitor"]
-        for m in mons:
-            if want and m.get_connector() == want:
-                return m
-        return max(mons, key=lambda m: m.get_geometry().width * m.get_geometry().height)
-
-    def apply_config(self, cfg, first=False):
-        old = self.cfg
-        self.cfg = cfg
-        self.sizes = SIZES[cfg["size"]]
-        mon = self.pick_monitor()
-        if mon is not None and (first or LS.get_monitor(self) != mon):
-            was = self.get_visible()
-            if was:
-                self.set_visible(False)            # a layer surface moves monitor on remap
-            LS.set_monitor(self, mon)
-        self.set_visible(cfg["enabled"])
-        if first or any(old[k] != cfg[k] for k in ("size", "home", "trash")):
-            self.reload()
-
-    def queue_reload(self, *_):
-        if self.reload_id:
-            GLib.source_remove(self.reload_id)
-        self.reload_id = GLib.timeout_add(150, self.reload)
+    @property
+    def sizes(self):
+        return self.app.sizes
 
     # ── items and the grid ───────────────────────────────────────────────
-    def reload(self):
-        self.reload_id = 0
-        entries = read_entries(self.folder, self.cfg, self.sizes[0])
-        for ic in self.icons.values():
-            self.desk.remove(ic)
-        self.icons = {}
-        for e in entries:
+    def show_items(self, entries, cells, blocked):
+        """entries: the icons on this screen; cells: {key: (col, row)}."""
+        want = {e.key: e for e in entries}
+        for key in list(self.icons):
+            if key not in want or self.icons[key].entry is not want[key]:
+                self.desk.remove(self.icons.pop(key))
+        for key, e in want.items():
+            if key in self.icons:
+                continue
             ic = Icon(e, self.sizes)
-            ic.set_selected(e.key in self.selected)
+            ic.set_selected(key in self.selected)
             src = Gtk.DragSource(actions=Gdk.DragAction.COPY | Gdk.DragAction.MOVE | Gdk.DragAction.LINK)
             src.connect("prepare", self.drag_prepare, ic)
             src.connect("drag-begin", self.drag_begin, ic)
             src.connect("drag-end", self.drag_end)
             ic.add_controller(src)
-            self.icons[e.key] = ic
+            self.icons[key] = ic
             self.desk.put(ic, 0, 0)
         self.selected &= set(self.icons)
-        self.layout()
-        return False
+        self.cells, self.blocked = dict(cells), set(blocked)
+        for key, ic in self.icons.items():
+            self.desk.move(ic, *item_xy(self.sizes, *self.cells[key], None, None))
 
     def grid(self):
-        w, h = self.desk.size
-        _, cw, ch = self.sizes
-        return max(1, (w - 2 * PAD) // cw), max(1, (h - 2 * PAD) // ch)
-
-    def layout(self):
-        """Every icon in a cell: its saved one if it is free and on screen, else the
-        first free cell, top to bottom, left to right."""
-        if self.desk.size == (0, 0):
-            return False
-        cols, rows = self.grid()
-        taken, cells = set(), {}
-        for key in self.icons:
-            c = self.positions.get(key)
-            if c and 0 <= c[0] < cols and 0 <= c[1] < rows and tuple(c) not in taken:
-                cells[key] = tuple(c)
-                taken.add(tuple(c))
-        free = ((c, r) for c in range(cols) for r in range(rows) if (c, r) not in taken)
-        for key in self.icons:
-            if key not in cells:
-                cells[key] = next(free, (cols - 1, rows - 1))
-                self.positions[key] = cells[key]
-        self.cells = cells
-        _, cw, ch = self.sizes
-        for key, ic in self.icons.items():
-            c, r = cells[key]
-            self.desk.move(ic, PAD + c * cw + 4, PAD + r * ch)
-        self.save()
-        return False
-
-    def save(self):
-        # forget files that are gone; keep the specials' cells even while they are off
-        keep = {k: v for k, v in self.positions.items()
-                if k in self.icons or k in (HOME_KEY, TRASH_KEY)}
-        self.positions = keep
-        try:
-            save_positions(keep)
-        except OSError:
-            pass
+        return grid_of(self.desk.size, self.sizes)
 
     def cell_at(self, x, y):
         _, cw, ch = self.sizes
@@ -435,6 +721,9 @@ class Window(Gtk.ApplicationWindow):
         ic = self.icon_at(x, y)
         self.close_menu()
         self.press_key = None
+        for w in self.app.wins.values():          # one selection, on one screen
+            if w is not self and w.selected:
+                w.select([])
         if ic is None:
             if not ctrl and btn != 2:
                 self.select([])
@@ -455,7 +744,7 @@ class Window(Gtk.ApplicationWindow):
             self.popup(self.item_menu(), x, y)
 
     def on_release(self, g, n, x, y):
-        if self.press_key and g.get_current_button() == 1 and not self.dragging and n == 1:
+        if self.press_key and g.get_current_button() == 1 and not self.app.dragging and n == 1:
             self.select([self.press_key])
         self.press_key = None
 
@@ -490,31 +779,32 @@ class Window(Gtk.ApplicationWindow):
             self.desk.remove(self.band)
             self.band = None
 
-    # ── drag and drop ────────────────────────────────────────────────────
+    # ── drag and drop (between screens too: the drag is the app's) ────────
     def drag_prepare(self, src, x, y, ic):
         if ic.entry.key not in self.selected:
             self.select([ic.entry.key])
-        self.grab = (x, y, ic.entry.key)
+        self.app.grab = (x, y, ic.entry.key)
         files = [e.file for e in self.sel_entries()]
         return Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.FileList, Gdk.FileList.new_from_list(files)))
 
     def drag_begin(self, src, drag, ic):
-        self.dragging = set(self.selected)
-        src.set_icon(Gtk.WidgetPaintable.new(ic), int(self.grab[0]), int(self.grab[1]))
-        for k in self.dragging:
+        self.app.dragging = set(self.selected)
+        self.app.drag_cells = {k: self.cells[k] for k in self.selected if k in self.cells}
+        src.set_icon(Gtk.WidgetPaintable.new(ic), int(self.app.grab[0]), int(self.app.grab[1]))
+        for k in self.app.dragging:
             self.icons[k].add_css_class("moving")
 
     def drag_end(self, *_):
-        for k in self.dragging or ():
+        for k in self.app.dragging or ():
             if k in self.icons:
                 self.icons[k].remove_css_class("moving")
-        self.dragging = None
+        self.app.dragging = None
         self.mark_drop(None)
 
     def target_for(self, x, y):
         """The folder or trash icon under the pointer that the files would go into."""
         ic = self.icon_at(x, y)
-        if ic is None or (self.dragging and ic.entry.key in self.dragging):
+        if ic is None or (self.app.dragging and ic.entry.key in self.app.dragging):
             return None
         return ic if ic.entry.kind in ("dir", "home", "trash") else None
 
@@ -536,27 +826,34 @@ class Window(Gtk.ApplicationWindow):
         if target is not None:
             if target.entry.kind == "trash":
                 self.trash(files)
-            elif self.dragging is not None:
+            elif self.app.dragging is not None:
                 self.transfer(files, Path(target.entry.file.get_path()), move=True)
             else:
                 self.transfer(files, Path(target.entry.file.get_path()), move=False)
             return True
-        if self.dragging is not None:              # moved around on the desktop
-            gx, gy, gkey = self.grab
-            self.place(self.dragging, gkey, self.cell_at(x - gx + self.sizes[1] / 2,
-                                                         y - gy + self.sizes[2] / 2))
+        if self.app.dragging is not None:          # moved around on the desktop
+            gx, gy, gkey = self.app.grab
+            self.place(self.app.dragging, gkey, self.cell_at(x - gx + self.sizes[1] / 2,
+                                                             y - gy + self.sizes[2] / 2))
             return True
         # from another app: copy here, where it was dropped
-        cell = self.cell_at(x, y)
-        new = self.transfer(files, self.folder, move=False)
-        for i, p in enumerate(new):
-            self.positions[p.name] = self.free_near(cell, set())
-            self.cells[p.name] = self.positions[p.name]
+        self.claim(self.transfer(files, self.folder, move=False), self.cell_at(x, y))
         return True
 
-    def free_near(self, cell, ignore):
+    def claim(self, paths, cell):
+        """New files go near cell (they show up once the folder monitor sees them)."""
+        used = set(self.cells.values()) | self.blocked
+        for p in paths:
+            c = self.free_near(cell, used)
+            if c is None:
+                break
+            used.add(c)
+            self.app.remember(self.screen, p.name, c)
+
+    def free_near(self, cell, used=None):
+        if used is None:
+            used = set(self.cells.values()) | self.blocked
         cols, rows = self.grid()
-        used = {v for k, v in self.cells.items() if k not in ignore}
         best = None
         for c in range(cols):
             for r in range(rows):
@@ -566,30 +863,26 @@ class Window(Gtk.ApplicationWindow):
                 d = abs(c - cell[0]) * 1.3 + abs(r - cell[1])
                 if best is None or d < best[0]:
                     best = (d, (c, r))
-        return best[1] if best else cell
+        return best[1] if best else None
 
     def place(self, keys, anchor, cell):
-        """Move the dragged icons so the grabbed one lands in cell; the others keep
-        their places relative to it."""
+        """Move the dragged icons (from this screen or another) so the grabbed one lands
+        in cell; the others keep their places relative to it."""
         cols, rows = self.grid()
-        ac = self.cells.get(anchor, cell)
-        want = {}
+        src = self.app.drag_cells or self.cells
+        ac = src.get(anchor, cell)
+        occupied = {v for k, v in self.cells.items() if k not in keys} | self.blocked
+        moves = {}
         for k in sorted(keys, key=lambda k: k != anchor):
-            c, r = self.cells.get(k, ac)
-            want[k] = (min(cols - 1, max(0, cell[0] + c - ac[0])), min(rows - 1, max(0, cell[1] + r - ac[1])))
-        others = {v for k, v in self.cells.items() if k not in keys}
-        placed = set()
-        for k, c in want.items():
-            if c in others or c in placed:
-                saved = self.cells
-                self.cells = {**{kk: vv for kk, vv in saved.items() if kk not in keys},
-                              **{kk: vv for kk, vv in want.items() if kk in placed}}
-                c = self.free_near(c, set())
-                self.cells = saved
-            placed.add(c)
-            want[k] = c
-            self.positions[k] = c
-        self.layout()
+            c, r = src.get(k, ac)
+            want = (min(cols - 1, max(0, cell[0] + c - ac[0])), min(rows - 1, max(0, cell[1] + r - ac[1])))
+            if want in occupied:
+                want = self.free_near(want, occupied)
+            if want is None:
+                continue
+            occupied.add(want)
+            moves[k] = want
+        self.app.move_items(self.screen, moves)
 
     # ── file operations ──────────────────────────────────────────────────
     def transfer(self, files, dest: Path, move):
@@ -655,11 +948,12 @@ class Window(Gtk.ApplicationWindow):
         except OSError as e:
             self.notify("Couldn't create a folder", str(e))
             return
-        if cell:
-            self.positions[p.name] = self.free_near(cell, set())
+        self.claim([p], cell or (0, 0))
         self.select([p.name])
-        self.reload()
-        self.rename(self.icons.get(p.name))
+        self.app.reload()
+        win = next((w for w in self.app.wins.values() if p.name in w.icons), None)
+        if win is not None:
+            win.rename(win.icons[p.name])
 
     def rename(self, ic):
         if ic is None or ic.entry.kind not in ("file", "dir", "app"):
@@ -680,8 +974,7 @@ class Window(Gtk.ApplicationWindow):
                     return
                 try:
                     ic.entry.file.set_display_name(new, None)
-                    if old in self.positions:
-                        self.positions[new] = self.positions.pop(old)
+                    self.app.rename_key(old, new)
                     self.selected = {new}
                 except GLib.Error as err:
                     self.notify("Couldn't rename " + old, err.message)
@@ -705,10 +998,8 @@ class Window(Gtk.ApplicationWindow):
             except GLib.Error:
                 return
             new = self.transfer(val.get_files() if val else [], self.folder, move=False)
-            for p in new:
-                if cell:
-                    self.positions[p.name] = self.free_near(cell, set())
-                    self.cells[p.name] = self.positions[p.name]
+            if cell:
+                self.claim(new, cell)
         self.get_clipboard().read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, got)
 
     # ── menus ────────────────────────────────────────────────────────────
@@ -736,7 +1027,8 @@ class Window(Gtk.ApplicationWindow):
                                                    cwd=self.folder, start_new_session=True))
         act("openfolder", lambda _: Gio.AppInfo.launch_default_for_uri(
             Gio.File.new_for_path(str(self.folder)).get_uri(), self.launch_ctx()))
-        act("arrange", lambda _: self.arrange())
+        act("arrange", lambda _: self.app.arrange())
+        act("edit", lambda _: self.app.edit())
         act("wallpaper", lambda _: subprocess.Popen([str(BIN / "hotaru-wallpaper")], start_new_session=True))
         act("settings", lambda _: subprocess.Popen([str(BIN / "hotaru-settings"), "--page", "desktop"],
                                                    start_new_session=True))
@@ -789,6 +1081,7 @@ class Window(Gtk.ApplicationWindow):
         s.append("Arrange icons by name", "d.arrange")
         m.append_section(None, s)
         s = Gio.Menu()
+        s.append("Edit desktop", "d.edit")
         s.append("Change wallpaper…", "d.wallpaper")
         s.append("Desktop settings…", "d.settings")
         m.append_section(None, s)
@@ -831,10 +1124,6 @@ class Window(Gtk.ApplicationWindow):
         except GLib.Error:
             Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(str(self.folder)).get_uri(), self.launch_ctx())
 
-    def arrange(self):
-        self.positions = {}
-        self.reload()
-
     # ── keys ─────────────────────────────────────────────────────────────
     def on_key(self, _c, keyval, _code, state):
         ctrl = state & Gdk.ModifierType.CONTROL_MASK
@@ -857,11 +1146,231 @@ class Window(Gtk.ApplicationWindow):
         return True
 
 
+# ── edit mode ────────────────────────────────────────────────────────────
+class EditWin(Gtk.Window):
+    """Laid over one screen's desktop, like hotaru-bar-edit over the bar: the screen
+    dimmed, a wiggling copy of every item, and on the home screen the Done card."""
+
+    def __init__(self, app, editor, win, home):
+        super().__init__(application=app, decorated=False, css_classes=["edit"])
+        self.editor, self.win, self.screen = editor, win, win.screen
+        LS.init_for_window(self)
+        LS.set_layer(self, LS.Layer.OVERLAY)
+        LS.set_namespace(self, "hotaru-desktop-edit")
+        LS.set_keyboard_mode(self, LS.KeyboardMode.EXCLUSIVE if home else LS.KeyboardMode.ON_DEMAND)
+        LS.set_exclusive_zone(self, 0)            # the same area as the desktop's grid
+        for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+            LS.set_anchor(self, e, True)
+        LS.set_monitor(self, win.mon)
+        self.fixed = Gtk.Fixed()
+        root = Gtk.Overlay()
+        root.set_child(Gtk.Box(hexpand=True, vexpand=True))
+        root.add_overlay(self.fixed)
+        self.card = editor.card() if home else None
+        if self.card:
+            root.add_overlay(self.card)
+        self.set_child(root)
+        self.slot = None
+
+        t = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        t.connect("motion", lambda _t, x, y: editor.preview(self, x, y))
+        t.connect("leave", lambda *_: self.show_slot(None))
+        t.connect("drop", lambda _t, v, x, y: editor.drop(self, v, x, y))
+        self.fixed.add_controller(t)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", editor.on_key)
+        self.add_controller(keys)
+        click = Gtk.GestureClick()
+        click.connect("pressed", lambda _g, _n, x, y: setattr(editor, "press_on_backdrop", self.on_backdrop(x, y)))
+        click.connect("released", lambda _g, _n, x, y: editor.backdrop_click(self.on_backdrop(x, y)))
+        self.add_controller(click)
+
+    def on_backdrop(self, x, y):
+        w = self.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while w is not None:
+            if isinstance(w, Wiggle) or w is self.card:
+                return False
+            w = w.get_parent()
+        return True
+
+    def show_slot(self, r):
+        """r: (x, y, w, h) in pixels, or None."""
+        if self.slot is not None:
+            self.fixed.remove(self.slot)
+            self.slot = None
+        if r:
+            self.slot = Gtk.Box(css_classes=["slot"], can_target=False)
+            self.slot.set_size_request(r[2], r[3])
+            self.fixed.put(self.slot, r[0], r[1])
+        return Gdk.DragAction.MOVE
+
+
+class Editor:
+    def __init__(self, app):
+        self.app = app
+        self.place = dict(app.placed)              # key -> (screen, col, row); Done keeps it
+        self.spans = dict(app.spans)
+        self.grab = (0, 0, None)                   # pointer in the grabbed item's cells, its key
+        self.copies = []                           # widget copies, to tick
+        self.press_on_backdrop = False
+        self.entries = {e.key: e for e in app.entries}
+        # the real items out of sight (still mapped): the copies stand in for them
+        for w in list(app.wins.values()) + list(app.wwins.values()):
+            w.set_opacity(0)
+        home = app.home_screen()
+        self.wins = {s: EditWin(app, self, w, s == home) for s, w in app.wins.items()}
+        self.build()
+        for ew in self.wins.values():
+            ew.present()
+
+    def card(self):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["editcard"],
+                       halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=60)
+        card.set_size_request(460, -1)
+        card.append(Gtk.Label(label="Edit the desktop", css_classes=["title"], xalign=0))
+        card.append(Gtk.Label(
+            label="Drag icons and widgets to another place, or onto another screen. "
+                  "They snap to the grid.", css_classes=["hint"], xalign=0, wrap=True))
+        acts = Gtk.Box(spacing=8, margin_top=4)
+        reset = Gtk.Button(label="Reset", css_classes=["act"])
+        reset.connect("clicked", lambda *_: self.reset())
+        acts.append(reset)
+        acts.append(Gtk.Box(hexpand=True))
+        cancel = Gtk.Button(label="Cancel", css_classes=["act"])
+        cancel.connect("clicked", lambda *_: self.finish(save=False))
+        done = Gtk.Button(label="Done", css_classes=["act", "primary"])
+        done.connect("clicked", lambda *_: self.finish(save=True))
+        acts.append(cancel)
+        acts.append(done)
+        card.append(acts)
+        return card
+
+    def build(self):
+        self.copies = []
+        sizes = self.app.sizes
+        for ew in self.wins.values():
+            while (c := ew.fixed.get_first_child()) is not None:
+                ew.fixed.remove(c)
+            ew.slot = None
+        for i, (k, (s, c, r)) in enumerate(sorted(self.place.items())):
+            ew = self.wins.get(s)
+            if ew is None:
+                continue
+            if k in WIDGET_CLASSES:
+                inner = WIDGET_CLASSES[k]()
+                self.copies.append(inner)
+                nat = self.app.naturals.get(k) or natural(inner)
+                x, y = item_xy(sizes, c, r, self.spans[k], nat)
+            elif k in self.entries:
+                inner = Icon(self.entries[k], sizes)
+                x, y = item_xy(sizes, c, r, None, None)
+            else:
+                continue
+            wig = Wiggle(inner, phase=i * 1.9)
+            wig.key = k
+            # where the item's cells start, from the wiggle's corner
+            off = (x - (PAD + c * sizes[1]), y - (PAD + r * sizes[2]))
+            src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+            src.connect("prepare", self.on_prepare, k, off)
+            src.connect("drag-begin", self.on_drag_begin, inner, wig)
+            src.connect("drag-end", lambda *_: GLib.idle_add(self.rebuild))
+            wig.add_controller(src)
+            ew.fixed.put(wig, x, y)
+
+    def rebuild(self):
+        self.build()
+        return False
+
+    def on_prepare(self, _src, x, y, k, off):
+        self.hotspot = (x, y)
+        self.grab = (x + off[0], y + off[1], k)
+        return Gdk.ContentProvider.new_for_value(k)
+
+    def on_drag_begin(self, src, _drag, inner, wig):
+        src.set_icon(Gtk.WidgetPaintable.new(inner), int(self.hotspot[0]), int(self.hotspot[1]))
+        inner.add_css_class("dragging")
+        wig.still = True
+
+    def spot(self, ew, x, y):
+        """The free cells nearest to where the grabbed item would land."""
+        gx, gy, k = self.grab
+        if k not in self.spans:
+            return None, None
+        _, cw, ch = self.app.sizes
+        c, r = round((x - gx - PAD) / cw), round((y - gy - PAD) / ch)
+        return k, nearest_free(k, ew.screen, c, r, self.place, self.spans, ew.win.grid())
+
+    def preview(self, ew, x, y):
+        for other in self.wins.values():
+            if other is not ew:
+                other.show_slot(None)
+        k, s = self.spot(ew, x, y)
+        if s is None:
+            return ew.show_slot(None)
+        _, cw, ch = self.app.sizes
+        w, h = self.spans[k]
+        return ew.show_slot((PAD + s[0] * cw, PAD + s[1] * ch, w * cw, h * ch))
+
+    def drop(self, ew, value, x, y):
+        k, s = self.spot(ew, x, y)
+        ew.show_slot(None)
+        if s is None or k != value:
+            return False
+        self.place[k] = (ew.screen, *s)
+        GLib.idle_add(self.rebuild)               # not while the drop is still being handled
+        return True
+
+    def reset(self):
+        self.place = self.app.compute({})
+        self.rebuild()
+
+    def on_key(self, _c, keyval, _code, _state):
+        if keyval == Gdk.KEY_Escape:
+            self.finish(save=False)
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.finish(save=True)
+            return True
+        return False
+
+    def backdrop_click(self, on_backdrop):
+        # only a click that starts and ends on the dimmed screen closes it
+        if self.press_on_backdrop and on_backdrop:
+            self.finish(save=True)
+        self.press_on_backdrop = False
+
+    def finish(self, save):
+        for ew in self.wins.values():
+            ew.destroy()
+        self.wins = {}
+        self.copies = []
+        app = self.app
+        app.editor = None
+        for w in list(app.wins.values()) + list(app.wwins.values()):
+            w.set_opacity(1)
+        if save:
+            app.commit(self.place)
+
+
+# ── the app: screens, items, where they go ───────────────────────────────
 class App(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id="dev.hotaru.Desktop")
+        super().__init__(application_id="dev.hotaru.Desktop",
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.provider = Gtk.CssProvider()
-        self.win = None
+        self.started = False
+        self.cfg = None
+        self.wins = {}                             # screen -> Window
+        self.wwins = {}                            # widget key -> WidgetWin
+        self.entries = []
+        self.layout = load_layout()                # screen -> {key: (col, row)}
+        self.saved = None                          # what the file holds
+        self.placed = {}                           # key -> (screen, col, row), as shown
+        self.spans, self.naturals = {}, {}
+        self.dragging, self.drag_cells, self.grab = None, None, (0, 0, None)
+        self.editor = None
+        self.pending = set()                       # files about to appear, with a cell already
+        self.reload_id = 0
         self.stamp = None
 
     def do_startup(self):
@@ -870,20 +1379,85 @@ class App(Gtk.Application):
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.hold()
 
-    def do_activate(self):
-        if self.win:
-            return
+    def do_command_line(self, cl):
+        args = cl.get_arguments()[1:]
+        first = not self.started
+        if first:
+            self.start()
+        if "--edit" in args:
+            GLib.timeout_add(600 if first else 0, lambda: self.edit() and False)
+        return 0
+
+    def start(self):
+        self.started = True
         self.provider.load_from_string(css(palette()))
-        self.win = Window(self)
-        self.win.present()
-        self.win.set_visible(self.win.cfg["enabled"])
+        self.folder = desktop_dir()
+        self.monitor = Gio.File.new_for_path(str(self.folder)).monitor_directory(
+            Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self.monitor.connect("changed", self.queue_reload)
+        self.trash_mon = None
+        try:
+            self.trash_mon = Gio.File.new_for_uri("trash:///").monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            self.trash_mon.connect("changed", self.queue_reload)
+        except GLib.Error:
+            pass
+        self.apply_config(config())
         self.stamp = self.mtimes()
         GLib.timeout_add_seconds(2, self.watch)
+        GLib.timeout_add_seconds(1, self.tick)
         Gdk.Display.get_default().get_monitors().connect(
             "items-changed", lambda *_: GLib.timeout_add(500, self.replug))
 
+    # ── config, screens ──────────────────────────────────────────────────
+    def chosen(self):
+        """{connector: monitor} of the screens the desktop is on, in display order."""
+        if not self.cfg["enabled"]:
+            return {}
+        mons = list(Gdk.Display.get_default().get_monitors())
+        sel = [m for m in mons if m.get_connector() in self.cfg["screens"]]
+        if not sel and (main := main_monitor(mons)) is not None:
+            sel = [main]
+        return {m.get_connector(): m for m in sel}
+
+    def home_screen(self):
+        """Where new things go: the biggest of the shown screens."""
+        if not self.wins:
+            return None
+        return max(self.wins, key=lambda s: self.wins[s].mon.get_geometry().width
+                   * self.wins[s].mon.get_geometry().height)
+
+    def apply_config(self, cfg):
+        old, self.cfg = self.cfg, cfg
+        self.sizes = SIZES[cfg["size"]]
+        if self.editor is not None:
+            self.editor.finish(save=False)
+        want = self.chosen()
+        for s in list(self.wins):
+            if s not in want or self.wins[s].mon is not want[s]:
+                self.wins.pop(s).destroy()
+        for s, m in want.items():
+            if s not in self.wins:
+                self.wins[s] = Window(self, m)
+                self.wins[s].present()
+        # widgets
+        keys = [k for k, n in WIDGETS.items() if cfg["enabled"] and cfg[n] and (k != "::system" or psutil)]
+        for k in list(self.wwins):
+            if k not in keys:
+                self.wwins.pop(k).destroy()
+        for k in keys:
+            if k not in self.wwins:
+                self.wwins[k] = WidgetWin(self, k)
+        if old is None or any(old[k] != cfg[k] for k in ("size", "home", "trash")):
+            self.reload()
+        else:
+            self.relayout()
+
     def replug(self):
-        self.win.apply_config(config(), first=True)
+        cfg, self.cfg = self.cfg, None
+        for w in self.wins.values():
+            w.destroy()
+        self.wins = {}
+        self.apply_config(cfg)
         return False
 
     @staticmethod
@@ -896,9 +1470,124 @@ class App(Gtk.Application):
             if now[1] != self.stamp[1]:
                 self.provider.load_from_string(css(palette()))
             self.stamp = now
-            self.win.apply_config(config())
+            cfg = config()
+            if cfg != self.cfg:
+                self.apply_config(cfg)
         return True
+
+    def tick(self):
+        for ww in self.wwins.values():
+            ww.content.tick()
+        for c in self.editor.copies if self.editor else ():
+            c.tick()
+        return True
+
+    # ── items and where they go ──────────────────────────────────────────
+    def queue_reload(self, *_):
+        if self.reload_id:
+            GLib.source_remove(self.reload_id)
+        self.reload_id = GLib.timeout_add(150, self.reload)
+
+    def reload(self):
+        self.reload_id = 0
+        self.entries = read_entries(self.folder, self.cfg, self.sizes[0]) if self.wins else []
+        self.relayout()
+        return False
+
+    def compute(self, saved):
+        """lay_out() for what there is now, on the shown screens that have a size."""
+        wins = {s: w for s, w in self.wins.items() if w.desk.size != (0, 0)}
+        if not wins:
+            return {}
+        home = self.home_screen()
+        if home not in wins:
+            home = next(iter(wins))
+        grids = {s: wins[s].grid() for s in [home] + [s for s in wins if s != home]}
+        _, cw, ch = self.sizes
+        self.spans, self.naturals = {}, {}
+        for k, ww in self.wwins.items():
+            nat = self.naturals[k] = natural(ww.content)
+            self.spans[k] = (max(1, -(-(nat[0] + 8) // cw)), max(1, -(-(nat[1] + 8) // ch)))
+        for e in self.entries:
+            self.spans[e.key] = (1, 1)
+        return lay_out(list(self.wwins) + [e.key for e in self.entries], self.spans, grids, saved,
+                       set(self.wwins))
+
+    def relayout(self):
+        place = self.compute(self.layout)
+        if not place:
+            return False
+        self.placed = place
+        self.pending -= set(place)
+        new = {}
+        for k, (s, c, r) in place.items():
+            new.setdefault(s, {})[k] = (c, r)
+        # keep the cells of the extras and widgets that are off for now
+        for s, cells in self.layout.items():
+            for k, v in cells.items():
+                if (k.startswith("::") or k in self.pending) and k not in place \
+                        and not any(k in n for n in new.values()):
+                    new.setdefault(s, {})[k] = v
+        self.layout = new
+        if new != self.saved:
+            try:
+                save_layout(new)
+                self.saved = {s: dict(cells) for s, cells in new.items()}
+            except OSError:
+                pass
+        for s, win in self.wins.items():
+            blocked = set()
+            for k in self.wwins:
+                if place.get(k, (None,))[0] == s:
+                    blocked |= rect(place[k][1], place[k][2], *self.spans[k])
+            ents = [e for e in self.entries if place.get(e.key, (None,))[0] == s]
+            win.show_items(ents, {e.key: place[e.key][1:] for e in ents}, blocked)
+        for k, ww in self.wwins.items():
+            if k in place:
+                s, c, r = place[k]
+                ww.put(self.wins[s].mon, *item_xy(self.sizes, c, r, self.spans[k], self.naturals[k]))
+        return False
+
+    def move_items(self, screen, moves):
+        for k, cell in moves.items():
+            for cells in self.layout.values():
+                cells.pop(k, None)
+            self.layout.setdefault(screen, {})[k] = cell
+        self.relayout()
+
+    def remember(self, screen, key, cell):
+        """Where a file that is about to appear goes (once the folder monitor sees it)."""
+        for cells in self.layout.values():
+            cells.pop(key, None)
+        self.layout.setdefault(screen, {})[key] = cell
+        self.pending.add(key)
+
+    def rename_key(self, old, new):
+        for cells in self.layout.values():
+            if old in cells:
+                cells[new] = cells.pop(old)
+
+    def arrange(self):
+        """Icons by name from the top left; the widgets stay."""
+        self.layout = {s: {k: v for k, v in cells.items() if k in WIDGETS} for s, cells in self.layout.items()}
+        self.relayout()
+
+    def commit(self, place):
+        layout = {}
+        for k, (s, c, r) in place.items():
+            layout.setdefault(s, {})[k] = (c, r)
+        self.layout = layout
+        self.relayout()
+
+    def edit(self):
+        if self.editor is not None:                # asked again while editing: keep it, close
+            self.editor.finish(save=True)
+        elif self.wins and self.placed:
+            for w in self.wins.values():
+                w.close_menu()
+            self.editor = Editor(self)
+        return False
 
 
 if __name__ == "__main__":
-    sys.exit(App().run(sys.argv[:1]))
+    sys.exit(App().run(sys.argv))
