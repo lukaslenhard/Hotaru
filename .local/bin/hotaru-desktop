@@ -147,7 +147,10 @@ def css(p):
               text-shadow: 0 0 6px {a(acc, 0.22)}, 0 0 28px {a(acc, 0.08)}; }}
     .widget .date {{ font-size: 10.5pt; font-weight: 700; letter-spacing: 3px; color: #{acc};
              text-shadow: 0 0 10px {a(acc, 0.08)}; margin-left: 4px; }}
-    .widget.card {{ background: linear-gradient(160deg, {a(p['text'], 0.06)}, {a(p['base'], 0.22)});
+    /* opacity stays above the layer blur's 10% cutoff everywhere: a gradient that crosses it
+       switches the blur on halfway and draws a hard diagonal through the card */
+    .widget.card {{ background-color: {a(p['base'], 0.24)};
+                   background-image: linear-gradient(160deg, {a(p['text'], 0.06)}, transparent 70%);
              border: 1px solid {a(p['text'], 0.10)}; border-radius: 24px; padding: 18px 20px;
              box-shadow: inset 0 1px {a(p['text'], 0.08)}; }}
     .widget .month {{ font-weight: 700; font-size: 10pt; letter-spacing: 2px; color: #{acc}; }}
@@ -607,13 +610,26 @@ def grid_of(size, sizes):
     return max(1, (w - 2 * PAD) // cw), max(1, (h - 2 * PAD) // ch)
 
 
-def item_xy(sizes, c, r, span, nat):
+def item_xy(sizes, c, r, span, nat, width=None):
     """Where an item's widget goes for its top-left cell: icons as they always were,
-    widgets in the middle of the cells they cover."""
+    widgets in the middle of the cells they cover. Given the screen width, a widget
+    within about a cell of the screen's centre line snaps onto it: the grid's cells
+    don't line up with the middle, so it could otherwise never be centred."""
     _, cw, ch = sizes
     if span is None:
         return PAD + c * cw + 4, PAD + r * ch
-    return PAD + c * cw + max(0, (span[0] * cw - nat[0]) // 2), PAD + r * ch + max(0, (span[1] * ch - nat[1]) // 2)
+    x = PAD + c * cw + max(0, (span[0] * cw - nat[0]) // 2)
+    y = PAD + r * ch + max(0, (span[1] * ch - nat[1]) // 2)
+    if width and abs(x + nat[0] / 2 - width / 2) <= cw * 0.75:
+        x = (width - nat[0]) // 2
+    return x, y
+
+
+def screen_width(mon):
+    try:
+        return mon.get_geometry().width
+    except (AttributeError, TypeError):
+        return None
 
 
 # ── one screen's desktop ─────────────────────────────────────────────────
@@ -1162,6 +1178,7 @@ class EditWin(Gtk.Window):
         for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
             LS.set_anchor(self, e, True)
         LS.set_monitor(self, win.mon)
+        self.mon = win.mon
         self.fixed = Gtk.Fixed()
         root = Gtk.Overlay()
         root.set_child(Gtk.Box(hexpand=True, vexpand=True))
@@ -1260,7 +1277,7 @@ class Editor:
                 inner = WIDGET_CLASSES[k]()
                 self.copies.append(inner)
                 nat = self.app.naturals.get(k) or natural(inner)
-                x, y = item_xy(sizes, c, r, self.spans[k], nat)
+                x, y = item_xy(sizes, c, r, self.spans[k], nat, screen_width(ew.mon))
             elif k in self.entries:
                 inner = Icon(self.entries[k], sizes)
                 x, y = item_xy(sizes, c, r, None, None)
@@ -1545,7 +1562,8 @@ class App(Gtk.Application):
         for k, ww in self.wwins.items():
             if k in place:
                 s, c, r = place[k]
-                ww.put(self.wins[s].mon, *item_xy(self.sizes, c, r, self.spans[k], self.naturals[k]))
+                ww.put(self.wins[s].mon, *item_xy(self.sizes, c, r, self.spans[k], self.naturals[k],
+                                                  screen_width(self.wins[s].mon)))
         return False
 
     def move_items(self, screen, moves):
