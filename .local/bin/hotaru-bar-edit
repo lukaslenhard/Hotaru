@@ -341,11 +341,16 @@ class Wiggle(Gtk.Widget):
 
     def do_snapshot(self, snapshot):
         w, h = self.get_width(), self.get_height()
-        amplitude = min(2.2, math.degrees(math.atan(3.0 / (max(w, h) / 2 or 1))))
+        # ends move ~3px: small icons need a bigger angle (a 16px glyph at 2.2deg moved
+        # half a pixel and looked still); wide blocks rock less but also bob, so their
+        # middle (which a rotation leaves in place) moves too
+        amplitude = min(6.0, max(1.2, math.degrees(math.atan(3.0 / (max(w, h) / 2 or 1)))))
         t = GLib.get_monotonic_time() / 1e6
-        angle = 0.0 if self.still else amplitude * math.sin(2 * math.pi * t / self.PERIOD + self.phase)
+        wave = 2 * math.pi * t / self.PERIOD + self.phase
+        angle = 0.0 if self.still else amplitude * math.sin(wave)
+        bob = 0.0 if self.still else 0.9 * math.cos(wave)
         snapshot.save()
-        snapshot.translate(Graphene.Point().init(w / 2, h / 2))
+        snapshot.translate(Graphene.Point().init(w / 2, h / 2 + bob))
         snapshot.rotate(angle)
         snapshot.translate(Graphene.Point().init(-w / 2, -h / 2))
         self.snapshot_child(self.child, snapshot)

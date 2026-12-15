@@ -126,3 +126,11 @@ window#waybar.empty #window { background: transparent; border-color: transparent
 
 /* invisible spacers over the empty space: right-click opens the bar's edit mode */
 #custom-space { background: transparent; border: none; padding: 0; margin: 0; min-width: 0; }
+
+/* firefly glow: a soft halo behind the bar's items, in the palette's text colour */
+#custom-launcher, #workspaces button, #clock, #mpris, #window, #temperature,
+#pulseaudio, #backlight, #bluetooth, #network, #battery, #tray,
+#custom-recording, #custom-notifications, #custom-updates, #custom-power {
+    text-shadow: 0 0 10px alpha(@text, 0.55), 0 0 18px alpha(@text, 0.30);
+}
+#workspaces button.active { box-shadow: 0 0 16px alpha(@text, 0.35); }
