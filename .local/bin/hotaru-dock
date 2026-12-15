@@ -105,9 +105,20 @@ def config():
 AUTO_HIDDEN = {"hotaru-dropdown", "dev.hotaru.pin", "dev.hotaru.hello-term"}
 
 
+# Hyprland has no minimize: a click on the focused app parks its windows on this
+# special workspace (still shown in the dock), the next click brings them back
+MIN_WS = "special:minimized"
+MIN_FROM = {}                       # window address -> workspace id it came from
+
+
+def minimized(c):
+    return (c.get("workspace") or {}).get("name") == MIN_WS
+
+
 def auto_hidden(c):
     return (c.get("class", "").lower() in AUTO_HIDDEN
-            or str((c.get("workspace") or {}).get("name", "")).startswith("special:"))
+            or (str((c.get("workspace") or {}).get("name", "")).startswith("special:")
+                and not minimized(c)))
 
 
 def save_pinned(pinned, key="pinned"):
@@ -207,6 +218,19 @@ def active_address():
 
 def dispatch(lua):
     spawn(["hyprctl", "dispatch", lua], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def dispatch_now(lua):
+    """Like dispatch, but waits: for steps that must happen in order."""
+    subprocess.run(["hyprctl", "dispatch", lua], stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, timeout=5)
+
+
+def active_workspace():
+    try:
+        return json.loads(hypr_request("j/activeworkspace") or "{}").get("id")
+    except ValueError:
+        return None
 
 
 class AppIndex:
@@ -814,14 +838,31 @@ class Dock(Gtk.Widget):
         if not it.running:
             self.start(it)
             return
-        wins = sorted(it.windows, key=lambda c: c.get("focusHistoryID", 99))
         act = active_address()
-        target = wins[0]
-        if act in [w["address"] for w in wins] and len(wins) > 1:
-            order = sorted(it.windows, key=lambda c: c["address"])
-            i = [w["address"] for w in order].index(act)
-            target = order[(i + 1) % len(order)]
-        dispatch(f'hl.dsp.focus({{ window = "address:{target["address"]}" }})')
+        shown = [w for w in it.windows if not minimized(w)]
+        hidden = sorted((w for w in it.windows if minimized(w)),
+                        key=lambda c: c.get("focusHistoryID", 99))
+        if shown and act in [w["address"] for w in shown]:
+            # focused: minimize all of the app's windows
+            for w in shown:
+                MIN_FROM[w["address"]] = (w.get("workspace") or {}).get("id")
+                dispatch_now(f'hl.dsp.window.move({{ workspace = "{MIN_WS}", follow = false, '
+                             f'window = "address:{w["address"]}" }})')
+            return
+        if not shown and hidden:
+            # all minimized: bring them back where they were (or here), focus the last one
+            here = active_workspace()
+            for w in hidden:
+                ws = MIN_FROM.pop(w["address"], None) or here
+                if ws is None:
+                    continue
+                dispatch_now(f'hl.dsp.window.move({{ workspace = {ws}, follow = false, '
+                             f'window = "address:{w["address"]}" }})')
+            dispatch(f'hl.dsp.focus({{ window = "address:{hidden[0]["address"]}" }})')
+            return
+        wins = sorted(shown, key=lambda c: c.get("focusHistoryID", 99))
+        if wins:
+            dispatch(f'hl.dsp.focus({{ window = "address:{wins[0]["address"]}" }})')
 
     def actions(self):
         grp = Gio.SimpleActionGroup()
