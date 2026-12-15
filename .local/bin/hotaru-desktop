@@ -143,6 +143,12 @@ def config():
     c["screens"] = [s for s in screens or [] if isinstance(s, str)]
     if c["size"] not in SIZES:
         c["size"] = "medium"
+    global PAD                                           # Settings > Desktop: distance from the edge
+    try:
+        PAD = int(min(300, max(0, icons.get("padding", 14))))
+    except (TypeError, ValueError):
+        PAD = 14
+    c["padding"] = PAD                                   # so a change counts as a new config
     return c
 
 

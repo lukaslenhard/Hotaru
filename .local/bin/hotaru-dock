@@ -94,6 +94,12 @@ def config():
     if c["mode"] not in MODES:
         c["mode"] = "reserve"
     c["size"] = int(min(96, max(28, c["size"])))
+    global MARGIN                                        # Settings > Dock: distance from the edge
+    try:
+        MARGIN = int(min(300, max(0, d.get("margin", 6))))
+    except (TypeError, ValueError):
+        MARGIN = 6
+    c["margin"] = MARGIN                                 # so a change counts as a new config
     c["zoom"] = float(min(2.5, max(1.0, c["zoom"])))
     if c["pinned"] is None:
         c["pinned"] = default_pinned(desk)
@@ -1158,6 +1164,7 @@ class Window(Gtk.ApplicationWindow):
                     self.set_visible(False)
                 LS.set_monitor(self, mon)
         self.set_visible(cfg["enabled"])
+        self.set_default_size(1, 1)        # a GTK window never shrinks on its own: smaller now
         self.dock.queue_resize()
         self.dock.kick()
 

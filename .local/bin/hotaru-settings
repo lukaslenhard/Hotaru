@@ -2337,6 +2337,7 @@ class HotaruWindow(Adw.ApplicationWindow):
         icon_rows = []
         for r in (self.d_combo("icons.size", "medium", "Icon size",
                                [("small", "Small"), ("medium", "Medium"), ("large", "Large")]),
+                  self.d_spin("icons.padding", 14, "Distance from the screen edge", 0, 300, 2),
                   self.d_switch("icons.trash", True, "Trash"),
                   self.d_switch("icons.home", False, "Home folder")):
             g.add(r)
@@ -2725,7 +2726,8 @@ class HotaruWindow(Adw.ApplicationWindow):
         magnify = self.d_switch("dock.magnify", True, "Magnification", "Icons grow under the pointer")
         zoom = self.d_combo("dock.zoom", 1.8, "Magnified size",
                             [(1.4, "Small"), (1.8, "Medium"), (2.2, "Large")])
-        rows = [mode_row, self.d_spin("dock.size", 50, "Icon size", 28, 96, 2), magnify, zoom,
+        rows = [mode_row, self.d_spin("dock.size", 50, "Icon size", 28, 96, 2),
+                self.d_spin("dock.margin", 6, "Distance from the screen edge", 0, 300, 2), magnify, zoom,
                 self.d_combo("dock.monitor", "", "Screen", [("", "Largest screen")] + [
                     (m.get("name"), f'{m.get("name")}  ·  {m.get("width")}×{m.get("height")}')
                     for m in self.desk_monitors()])]
