@@ -14,6 +14,8 @@ hl.on("hyprland.start", function()
     -- Shell
     hl.exec_cmd("awww-daemon")
     hl.exec_cmd(S .. "wallpaper.sh restore")
+    -- first login: draw the Hotaru icon theme in the palette and use it (once; a marker remembers)
+    hl.exec_cmd("sh -c 'm=\"$HOME\"/.local/state/hotaru/icons-set; [ -e \"$m\" ] || { sleep 5; \"$HOME\"/.local/bin/hotaru-icons --use && mkdir -p \"${m%/*}\" && touch \"$m\"; }'")
     -- hotaru-bar writes waybar/bar.jsonc (position, item order) from desktop.json first
     hl.exec_cmd("sh -c '\"$HOME\"/.local/bin/hotaru-bar apply; exec waybar'")
     hl.exec_cmd("swaync")

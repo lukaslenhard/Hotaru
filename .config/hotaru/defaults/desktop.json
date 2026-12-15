@@ -83,8 +83,9 @@
     "enabled": true
   },
   "icons": {
-    "enabled": false,
-    "home": true
+    "enabled": true,
+    "home": true,
+    "trash": true
   },
   "keys": {
     "remap": {
