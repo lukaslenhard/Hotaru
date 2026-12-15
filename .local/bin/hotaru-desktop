@@ -266,15 +266,11 @@ def css(p):
     .dragging {{ opacity: 0.25; }}
     .slot {{ border: 2px dashed {a(acc, 0.8)}; background: {a(acc, 0.14)}; border-radius: 16px; }}
     .cellgrid {{ border: 1px dashed {a(p['text'], 0.12)}; border-radius: 12px; }}
-    .editcard, .editcard * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; }}
-    .editcard {{ background: {a(p['base'], 0.92)}; border: 1px solid {a(p['text'], 0.10)};
-             border-radius: 22px; padding: 20px; color: #{p['text']}; }}
-    .editcard .title {{ font-size: 14pt; font-weight: 800; color: #{acc}; }}
-    .editcard .hint {{ color: #{p['subtext']}; font-size: 10pt; }}
     button.act {{ background: {a(p['surface'], 0.9)}; border: 1px solid {a(p['text'], 0.08)};
              border-radius: 12px; padding: 6px 14px; color: #{p['text']}; box-shadow: none; }}
     button.act:hover {{ background: {a(acc, 0.25)}; }}
     button.act.primary {{ background: #{acc}; color: #{p['base']}; font-weight: 700; }}
+    .editbar button.act {{ padding: 8px 20px; border-radius: 14px; box-shadow: 0 4px 18px rgba(0,0,0,0.35); }}
     """
 
 
@@ -2202,27 +2198,20 @@ class Editor:
             ew.present()
 
     def card(self):
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["editcard"],
-                       halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=60)
-        card.set_size_request(460, -1)
-        card.append(Gtk.Label(label="Edit the desktop", css_classes=["title"], xalign=0))
-        card.append(Gtk.Label(
-            label="Drag icons and widgets to another place, or onto another screen; drag a "
-                  "widget's corner to make it bigger or smaller. Everything snaps to the grid.",
-            css_classes=["hint"], xalign=0, wrap=True))
-        acts = Gtk.Box(spacing=8, margin_top=4)
+        """Only the buttons, floating at the bottom (Enter / Esc / a click on empty space do the same)."""
+        acts = Gtk.Box(spacing=10, css_classes=["editbar"], halign=Gtk.Align.CENTER,
+                       valign=Gtk.Align.END, margin_bottom=60)
         reset = Gtk.Button(label="Reset", css_classes=["act"])
         reset.connect("clicked", lambda *_: self.reset())
         acts.append(reset)
-        acts.append(Gtk.Box(hexpand=True))
+        acts.append(Gtk.Box(margin_start=14))
         cancel = Gtk.Button(label="Cancel", css_classes=["act"])
         cancel.connect("clicked", lambda *_: self.finish(save=False))
         done = Gtk.Button(label="Done", css_classes=["act", "primary"])
         done.connect("clicked", lambda *_: self.finish(save=True))
         acts.append(cancel)
         acts.append(done)
-        card.append(acts)
-        return card
+        return acts
 
     def close_copies(self):
         for c in self.copies:

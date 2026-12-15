@@ -179,8 +179,6 @@ def editor_css(p):
     .card, .card * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; }}
     .card {{ background: {a(p['base'], 0.92)}; border: 1px solid {a(p['text'], 0.10)};
              border-radius: 22px; padding: 20px; color: #{p['text']}; }}
-    .title {{ font-size: 14pt; font-weight: 800; color: #{p['ember']}; }}
-    .hint {{ color: #{p['subtext']}; font-size: 10pt; }}
     .section {{ color: #{p['subtext']}; font-size: 9.5pt; font-weight: 700; }}
     .hidden-zone {{ border: 1px dashed {a(p['text'], 0.16)}; border-radius: 12px; padding: 4px;
                     min-height: 46px; }}
@@ -569,11 +567,6 @@ class Editor(Gtk.Application):
     def card(self):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["card"])
         card.set_size_request(520, -1)
-        card.append(Gtk.Label(label="Edit the bar", css_classes=["title"], xalign=0))
-        card.append(Gtk.Label(
-            label="Drag the items in the bar to sort them, or onto Hidden to take them off it.",
-            css_classes=["hint"], xalign=0, wrap=True))
-
         card.append(Gtk.Label(label="POSITION", css_classes=["section"], xalign=0))
         row = Gtk.Box(spacing=8, homogeneous=True)
         for key, text in BAR.POSITIONS.items():
@@ -588,7 +581,7 @@ class Editor(Gtk.Application):
         for i, mod in enumerate(self.layout["hidden"]):
             hidden.append(self.chip(mod, i))
         if not self.layout["hidden"]:
-            hidden.append(Gtk.Label(label="drop items here to hide them", css_classes=["zone-label"]))
+            hidden.append(Gtk.Label(label="Drop here to hide", css_classes=["zone-label"]))
         self.drop_target(hidden, "hidden", Gtk.Orientation.HORIZONTAL)
         card.append(hidden)
 
