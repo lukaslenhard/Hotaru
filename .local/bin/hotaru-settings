@@ -206,25 +206,25 @@ def tint_lua(alpha):
 
 
 GLASS_SHADER = Path.home() / ".config/hypr/shaders/acrylicfinish.frag"
-RIM_LINE = re.compile(r"^const float RIM_LIGHT = [0-9.]+;", re.M)
+SEAM_LINE = re.compile(r"^const float SCREEN_EDGE_SEAM = [0-9.]+;", re.M)
 
 
-def glass_rim():
-    """Liquid glass rim light: on unless the shader's RIM_LIGHT line says 0."""
+def glass_seam():
+    """Liquid glass seam on sides touching the screen edge: off unless the shader says 1."""
     try:
-        m = RIM_LINE.search(GLASS_SHADER.read_text())
+        m = SEAM_LINE.search(GLASS_SHADER.read_text())
     except OSError:
-        return True
-    return not m or float(m.group(0).split("=")[1].strip(" ;")) > 0
+        return False
+    return bool(m) and float(m.group(0).split("=")[1].strip(" ;")) > 0
 
 
-def set_glass_rim(on):
-    """Rewrite the shader's RIM_LIGHT line and reload shaders (no uniform for it)."""
+def set_glass_seam(on):
+    """Rewrite the shader's SCREEN_EDGE_SEAM line and reload shaders (no uniform for it)."""
     try:
         src = GLASS_SHADER.read_text()
     except OSError:
         return
-    new = RIM_LINE.sub(f"const float RIM_LIGHT = {1.0 if on else 0.0};", src, count=1)
+    new = SEAM_LINE.sub(f"const float SCREEN_EDGE_SEAM = {1.0 if on else 0.0};", src, count=1)
     if new != src:
         tmp = GLASS_SHADER.with_suffix(".frag.tmp")
         tmp.write_text(new)
@@ -527,7 +527,7 @@ class HotaruWindow(Adw.ApplicationWindow):
         if page == "windows":
             self.desk.pop("border_style", None)
             self.desk.pop("glass_tint", None)
-            set_glass_rim(True)
+            set_glass_seam(False)
         hypr = self.desk.get("hypr", {})
         for k in keys:
             hypr.pop(k, None)
@@ -1147,15 +1147,16 @@ class HotaruWindow(Adw.ApplicationWindow):
             self.save_desk()
         tint.connect("notify::value", on_tint)
         g.add(tint)
-        rim = Adw.SwitchRow(title="Rim light",
-                            subtitle="A thin line of light along the glass edge")
-        rim.set_active(glass_rim())
+        seam = Adw.SwitchRow(title="Edge at the screen border",
+                             subtitle="Light up the glass edge where it touches the screen "
+                                      "border too, like the top of a full-width bar")
+        seam.set_active(glass_seam())
 
-        def on_rim(w, _):
+        def on_seam(w, _):
             if not self._loading:
-                set_glass_rim(w.get_active())
-        rim.connect("notify::active", on_rim)
-        g.add(rim)
+                set_glass_seam(w.get_active())
+        seam.connect("notify::active", on_seam)
+        g.add(seam)
         page.add(g)
         page.add(self.reset_button(self.WINDOW_KEYS, "windows"))
         return page

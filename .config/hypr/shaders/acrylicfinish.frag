@@ -15,8 +15,9 @@
 
 precision highp float;
 
-// Rim light: 1.0 on, 0.0 off (Hotaru Settings > Windows > Glass edges rewrites this line)
-const float RIM_LIGHT = 1.0;
+// Seam where glass touches the screen edge: 0.0 off, 1.0 on
+// (Hotaru Settings > Windows > Glass edges rewrites this line)
+const float SCREEN_EDGE_SEAM = 0.0;
 
 in vec2 v_texcoord;
 uniform sampler2D tex;
@@ -146,16 +147,19 @@ vec4 applyAcrylic(vec4 blurred) {
     if (effect <= 0.0)
         return blurred;
 
-    // glass that runs off the screen has no edge there: a side flush with the screen
-    // edge (a full-width bar, a panel) gets no rim, lens or rounding, only the sides
-    // facing into the screen do. The rim width still comes from the real box.
+    // glass that runs off the screen has no edge there: unless SCREEN_EDGE_SEAM is on,
+    // a side flush with the screen edge (a full-width bar, a panel) gets no rim, lens
+    // or rounding, only the sides facing into the screen do. The rim width still
+    // comes from the real box.
     float minimumHalfSize = min(acrylicExtent.z, acrylicExtent.w) * 0.5;
     vec2 screen = vec2(textureSize(tex, 0));
     vec2 boxMin = acrylicExtent.xy;
     vec2 boxMax = acrylicExtent.xy + acrylicExtent.zw;
     const float OFFSCREEN = 16384.0;
-    boxMin = mix(boxMin, boxMin - OFFSCREEN, lessThanEqual(boxMin, vec2(0.5)));
-    boxMax = mix(boxMax, boxMax + OFFSCREEN, greaterThanEqual(boxMax, screen - 0.5));
+    if (SCREEN_EDGE_SEAM < 0.5) {
+        boxMin = mix(boxMin, boxMin - OFFSCREEN, lessThanEqual(boxMin, vec2(0.5)));
+        boxMax = mix(boxMax, boxMax + OFFSCREEN, greaterThanEqual(boxMax, screen - 0.5));
+    }
     vec2 halfSize = (boxMax - boxMin) * 0.5;
     vec2 center = boxMin + halfSize;
     vec2 position = gl_FragCoord.xy - center;
@@ -202,11 +206,11 @@ vec4 applyAcrylic(vec4 blurred) {
     float peak = max(max(glass.r, glass.g), max(glass.b, 0.02));
     vec3 hue = glass / peak;
     vec3 lightColour = mix(vec3(1.0), hue, 0.45) * acrylicLuminanceScale;
-    float light = rim * (0.28 + 0.6 * max(facing, 0.0) + 0.22 * max(-facing, 0.0)) * RIM_LIGHT;
+    float light = rim * (0.28 + 0.6 * max(facing, 0.0) + 0.22 * max(-facing, 0.0));
     glass += lightColour * light * effect;
     // the sheen brightens the backdrop instead of adding light: added light turned
     // into a flat grey band up to ~30px wide wherever the glass sat over dark colours
-    glass *= 1.0 + sheen * 0.35 * max(facing, 0.0) * effect * RIM_LIGHT;
+    glass *= 1.0 + sheen * 0.35 * max(facing, 0.0) * effect;
 
     float alpha = blurred.a;
     vec4 liquid = fromLinear(vec4(glass * alpha, alpha), acrylicTransferFunction);
