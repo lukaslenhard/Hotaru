@@ -4547,6 +4547,14 @@ class HotaruApp(Adw.Application):
 
 if __name__ == "__main__":
     # hotaru-settings [--page appearance|wallpaper|windows|bar|input|displays|power|apps|lighting|terminal|shortcuts|about]
+    # hotaru-settings --write-config: write ember/user.lua + keys.lua from desktop.json
+    # and exit (new users, installer and ISO build: no window, no running Hyprland needed)
+    if "--write-config" in sys.argv:
+        desk = read_json(DESKTOP, {})
+        USER_LUA.parent.mkdir(parents=True, exist_ok=True)
+        write_user_lua(desk)
+        write_keys_lua(desk)
+        sys.exit(0)
     argv = list(sys.argv)
     app = HotaruApp()   # --page is read in do_command_line
     sys.exit(app.run(argv))

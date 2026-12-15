@@ -73,6 +73,8 @@ fi
 export PATH="$HOME/.local/bin:$PATH"
 # Hotaru's default layout (dock, bar, terminal, widgets), unless you already have your own
 [[ -f $HOME/.config/hotaru/desktop.json ]] || cp "$HOME/.config/hotaru/defaults/desktop.json" "$HOME/.config/hotaru/desktop.json" 2>/dev/null || true
+# ...and the Hyprland side of it (window look, shortcuts), unless already generated
+[[ -f $HOME/.config/hypr/ember/user.lua ]] || "$HOME/.local/bin/hotaru-settings" --write-config || true
 
 # ── system ───────────────────────────────────────────────────────────────
 say "System"
