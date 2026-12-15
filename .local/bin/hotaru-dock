@@ -3,7 +3,7 @@
 
 Pinned apps, then the running ones, then the trash. Icons grow under the pointer
 and the dock widens around it; the app's name floats above the icon. A dot marks
-running apps, an app being started bounces until its window shows up.
+running apps, an app being started hops once or twice while it opens.
 
     click         start the app, or bring its window up (again: its next window)
     middle-click  a new window
@@ -104,6 +104,9 @@ def config():
 # task terminals); windows on a special workspace (scratchpads) are left out too
 AUTO_HIDDEN = {"hotaru-dropdown", "dev.hotaru.pin", "dev.hotaru.hello-term"}
 
+
+BOUNCE_HOP = 0.42                   # seconds per launch hop
+BOUNCE_HOPS = 2                     # at most this many, even if the window is slow to open
 
 # Hyprland has no minimize: a click on the focused app parks its windows on this
 # special workspace (still shown in the dock), the next click brings them back
@@ -563,13 +566,13 @@ class Dock(Gtk.Widget):
             ix, iy = it.x, by + top + S - size
             if it.bounce:
                 t = now - abs(it.bounce)
-                hop = abs(math.sin(math.pi * t / 0.62))
-                if it.bounce < 0 and (t % 0.62) < 0.05 and t > 0.3:
+                hop = abs(math.sin(math.pi * t / BOUNCE_HOP))
+                if it.bounce < 0 and (t % BOUNCE_HOP) < 0.04 and t > BOUNCE_HOP / 2:
                     it.bounce = None                     # landed after its window opened
-                elif t > 10:
-                    it.bounce = None
+                elif t >= BOUNCE_HOP * BOUNCE_HOPS:
+                    it.bounce = None                     # short: a hop or two, then rest
                 else:
-                    iy -= hop * S * 0.55
+                    iy -= hop * S * 0.4
             if it is self.drag:
                 continue
             pt = self.paintable(it)
