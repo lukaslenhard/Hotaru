@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""hotaru-desktop 蛍: the desktop. Icons for the files in ~/Desktop and the clock,
-calendar and system stats widgets, on one grid on the wallpaper of each chosen screen.
+"""hotaru-desktop 蛍: the desktop. Icons for the files in ~/Desktop and the widgets (clock,
+calendar, system stats, now playing, Home Assistant cards, command output), on one grid
+on the wallpaper of each chosen screen.
 
 Double-click opens, drag moves icons around (or out into another app, or onto a
 folder or the trash), files dragged in from other apps are copied to ~/Desktop.
@@ -21,7 +22,19 @@ Configured in ~/.config/hotaru/desktop.json (Hotaru Settings > Desktop):
                  "size": "medium",                # small | medium | large
                  "home": false, "trash": true },   # extra icons
     "widgets": { "enabled": true,                 # show the widgets
-                 "clock": true, "calendar": true, "system": true }
+                 "clock": true, "calendar": true, "system": true,
+                 "media": true,                   # now playing (any MPRIS player), hidden when idle
+                 "homeassistant": { "url": "http://homeassistant.local:8123",
+                     "cards": [ { "id": "a1b2c3", "title": "Living room",
+                                  "entities": ["light.desk", { "entity": "sensor.temp", "name": "Temp" }] } ] },
+                 "custom": [ { "id": "d4e5f6", "title": "Updates", "command": "checkupdates | wc -l",
+                               "every": 600, "lines": 5 } ] }
+
+Home Assistant: one WebSocket connection, live; the long-lived access token is in
+~/.local/state/hotaru/homeassistant-token (0600, out of the dotfiles). Lights, switches,
+fans, locks … get a switch (lights that dim a slider), climate − / +, covers ↑ ■ ↓,
+scenes, scripts and buttons ▶, media players ⏯, the rest their value. Icons are the
+entities' own mdi: icons, from ~/.local/share/hotaru/mdi-glyphs.tsv.
 
 (For a while one "desktop.enabled" switched both; if it is false, both stay off.)
 Where everything sits is kept per screen in ~/.local/state/hotaru/desktop-layout.json,
@@ -42,6 +55,7 @@ import datetime as dt  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
 import subprocess  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -68,8 +82,10 @@ LAYOUT = STATE_DIR / "desktop-layout.json"
 OLD_POSITIONS = STATE_DIR / "desktop-icons.json"     # icons only, one screen (before the layout)
 PALETTE = CACHE / "hotaru" / "palette.json"
 DESKTOP = HOME / ".config" / "hotaru" / "desktop.json"
+MDI_TABLE = HOME / ".local" / "share" / "hotaru" / "mdi-glyphs.tsv"
+HA_TOKEN = STATE_DIR / "homeassistant-token"         # 0600, kept out of the dotfiles
 DEFAULTS = {"enabled": True, "icons": True, "widgets": True, "screens": [], "size": "medium", "home": False, "trash": True,
-            "clock": True, "calendar": True, "system": True}
+            "clock": True, "calendar": True, "system": True, "media": True}
 # icon size, cell width, cell height
 SIZES = {"small": (40, 84, 84), "medium": (56, 100, 104), "large": (72, 120, 128)}
 PAD = 14                      # space between the screen edge and the grid
@@ -96,7 +112,17 @@ def config():
                             for k in ("icons", "widgets", "desktop"))
     c = dict(DEFAULTS)
     c.update({k: icons[k] for k in ("size", "home", "trash") if k in icons})
-    c.update({k: widgets[k] for k in ("clock", "calendar", "system") if k in widgets})
+    c.update({k: bool(widgets[k]) for k in ("clock", "calendar", "system", "media") if k in widgets})
+    ha = widgets.get("homeassistant") if isinstance(widgets.get("homeassistant"), dict) else {}
+    try:
+        token = HA_TOKEN.read_text().strip()
+    except OSError:
+        token = ""
+    c["ha"] = {"url": str(ha.get("url") or "").strip(), "token": token,
+               "cards": [dict(card, id=str(card.get("id") or i)) for i, card in enumerate(ha.get("cards") or [])
+                         if isinstance(card, dict)]}
+    c["custom"] = [dict(w, id=str(w.get("id") or i)) for i, w in enumerate(widgets.get("custom") or [])
+                   if isinstance(w, dict) and w.get("command")]
     both = desk.get("enabled", True) is not False      # the one switch there was for a while
     c["icons"] = both and bool(icons.get("enabled", True))
     c["widgets"] = both and bool(widgets.get("enabled", True))
@@ -174,6 +200,49 @@ def css(p):
                              box-shadow: 0 0 8px {a(acc, 0.55)}; }}
     .widget levelbar block.empty {{ background: transparent; }}
     .widget levelbar.hot block.filled {{ background: #{p['red']}; box-shadow: 0 0 8px {a(p['red'], 0.6)}; }}
+
+    /* integrations: everything stays inside the card (see the blur note above) */
+    .widget button.ctl {{ background: {a(p['text'], 0.08)}; border: none; box-shadow: none; border-radius: 999px;
+                  min-width: 34px; min-height: 34px; padding: 0; transition: background 120ms ease; }}
+    .widget button.ctl:hover {{ background: {a(acc, 0.30)}; }}
+    .widget button.ctl label {{ font-family: "MesloLGM Nerd Font Propo"; font-size: 13pt; }}
+    .widget button.ctl.main {{ background: #{acc}; min-width: 44px; min-height: 44px; }}
+    .widget button.ctl.main label {{ color: #{p['base']}; font-size: 16pt; }}
+    .widget button.ctl.main:hover {{ background: {a(acc, 0.85)}; }}
+    .widget button.ctl.small {{ min-width: 26px; min-height: 26px; }}
+    .widget button.ctl.small label {{ font-size: 11pt; }}
+    .widget .art {{ border-radius: 14px; background: {a(p['text'], 0.08)}; }}
+    .widget .art-glyph {{ font-family: "MesloLGM Nerd Font Propo"; font-size: 26pt; color: {a(p['subtext'], 0.8)}; }}
+    .widget .media-player {{ color: #{acc}; font-size: 7.5pt; font-weight: 800; letter-spacing: 2px; }}
+    .widget .media-title {{ font-size: 11.5pt; font-weight: 700; }}
+    .widget .media-artist {{ color: #{p['subtext']}; font-size: 9.5pt; }}
+    .widget .time {{ color: #{p['subtext']}; font-size: 8pt; font-feature-settings: "tnum"; }}
+    .widget progressbar trough {{ background: {a(p['text'], 0.10)}; border-radius: 2px; min-height: 4px; border: none; }}
+    .widget progressbar progress {{ background: #{acc}; border-radius: 2px; min-height: 4px; border: none;
+                             margin: 0; min-width: 0; }}
+    .widget .ha-row {{ padding: 3px 0; }}
+    .widget .ha-row .glyph {{ color: {a(p['subtext'], 0.85)}; }}
+    .widget .ha-row.on .glyph {{ color: #{acc}; }}
+    .widget .ha-row.gone {{ opacity: 0.45; }}
+    .widget .ha-sub {{ color: #{p['subtext']}; font-size: 8pt; }}
+    .widget .ha-value {{ font-size: 9.5pt; font-weight: 700; font-feature-settings: "tnum"; }}
+    .widget .ha-dot {{ font-size: 7pt; color: {a(p['subtext'], 0.6)}; }}
+    .widget .ha-dot.ok {{ color: #{p['sage']}; }}
+    .widget .ha-dot.bad {{ color: #{p['red']}; }}
+    .widget switch {{ background: {a(p['text'], 0.14)}; border: none; border-radius: 12px; box-shadow: none;
+              min-width: 40px; min-height: 22px; padding: 0; }}
+    .widget switch:checked {{ background: #{acc}; }}
+    .widget switch slider {{ background: #{p['text']}; border: none; border-radius: 10px; box-shadow: none;
+                     min-width: 18px; min-height: 18px; margin: 2px; }}
+    .widget switch:checked slider {{ background: #{p['base']}; }}
+    .widget switch image {{ color: transparent; }}
+    .widget scale {{ padding: 4px 0; }}
+    .widget scale trough {{ background: {a(p['text'], 0.10)}; border: none; border-radius: 2px; min-height: 4px; }}
+    .widget scale highlight {{ background: #{acc}; border: none; border-radius: 2px; margin: 0;
+                       min-width: 0; min-height: 4px; }}
+    .widget scale slider {{ background: #{p['text']}; border: none; box-shadow: none; border-radius: 7px;
+                    min-width: 14px; min-height: 14px; margin: -5px; }}
+    .widget .cmd-out {{ font-family: "MesloLGM Nerd Font", monospace; font-size: 9pt; color: {a(p['text'], 0.9)}; }}
 
     /* edit mode: as hotaru-bar-edit */
     window.edit {{ background: {a(p['base'], 0.35)}; }}
@@ -516,6 +585,725 @@ class System(Gtk.Box):
 WIDGET_CLASSES = {"::clock": Clock, "::calendar": Calendar, "::system": System}
 
 
+# ── integrations: what's playing, Home Assistant, any command ────────────
+_MDI = None
+
+
+def mdi(name, fallback="help-circle-outline"):
+    """The Nerd Font glyph of a Material Design icon ("mdi:lightbulb" or "lightbulb"),
+    the names Home Assistant uses; the table is made from the font's md-* glyphs."""
+    global _MDI
+    if _MDI is None:
+        _MDI = {}
+        try:
+            for line in MDI_TABLE.read_text().splitlines():
+                if line and not line.startswith("#"):
+                    n, cp = line.split("\t")
+                    _MDI[n] = chr(int(cp, 16))
+        except (OSError, ValueError):
+            pass
+    name = (name or "").removeprefix("mdi:")
+    return _MDI.get(name) or _MDI.get(fallback) or "•"
+
+
+def glyph_button(icon, on_click, *classes, tip=None):
+    b = Gtk.Button(css_classes=["ctl", *classes], valign=Gtk.Align.CENTER, tooltip_text=tip)
+    b.set_child(Gtk.Label(label=mdi(icon)))
+    b.connect("clicked", lambda *_: on_click())
+    return b
+
+
+def set_glyph(button, icon):
+    button.get_child().set_label(mdi(icon))
+
+
+class Media:
+    """What the active MPRIS player (Spotify, a browser, mpv …) plays, from one
+    `playerctl --follow`. Listeners are called with the state, or None if nothing plays."""
+    FMT = "\x1f".join("{{%s}}" % f for f in ("playerName", "status", "title", "artist", "mpris:artUrl",
+                                              "mpris:length", "position"))
+    ART = CACHE / "hotaru" / "art"           # shared with the media flyout
+
+    def __init__(self):
+        self.state, self.at, self.listeners = None, 0.0, []
+        self.proc, self.closed = None, False
+        self.start()
+
+    def start(self):
+        if self.closed:
+            return False
+        try:
+            self.proc = Gio.Subprocess.new(["playerctl", "--follow", "metadata", "--format", self.FMT],
+                                           Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error:
+            return False                       # no playerctl: nothing ever plays
+        stream = Gio.DataInputStream.new(self.proc.get_stdout_pipe())
+        stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_line)
+        return False
+
+    def on_line(self, stream, res):
+        try:
+            line, _ = stream.read_line_finish_utf8(res)
+        except GLib.Error:
+            line = None
+        if line is None:                       # playerctl ended: try again in a while
+            self.set(None)
+            if not self.closed:
+                GLib.timeout_add_seconds(5, self.start)
+            return
+        p = (line.split("\x1f") + [""] * 7)[:7]
+
+        def secs(s):
+            return int(s) / 1e6 if s.isdigit() else 0.0
+        st = None
+        if p[1] in ("Playing", "Paused") and (p[2] or p[3]):
+            st = {"player": p[0], "status": p[1], "title": p[2], "artist": p[3], "art": p[4],
+                  "length": secs(p[5]), "position": secs(p[6])}
+        self.set(st)
+        stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_line)
+
+    def set(self, st):
+        self.state, self.at = st, time.monotonic()
+        for f in list(self.listeners):
+            f(st)
+
+    def position(self):
+        st = self.state
+        if not st:
+            return 0.0
+        pos = st["position"] + (time.monotonic() - self.at if st["status"] == "Playing" else 0)
+        return min(pos, st["length"]) if st["length"] else pos
+
+    def command(self, verb):
+        if self.state:
+            subprocess.Popen(["playerctl", "-p", self.state["player"], verb],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def art_file(self, url, done):
+        """Calls done(path or None) with a local copy of the cover."""
+        if url.startswith("file://"):
+            from urllib.parse import unquote
+            done(unquote(url[7:]))
+            return
+        if not url.startswith(("http://", "https://")):
+            done(None)
+            return
+        import hashlib
+        path = self.ART / (hashlib.sha1(url.encode()).hexdigest() + ".img")
+        if path.exists():
+            done(str(path))
+            return
+
+        def work():
+            import urllib.request
+            got = None
+            try:
+                self.ART.mkdir(parents=True, exist_ok=True)
+                with urllib.request.urlopen(url, timeout=8) as r:
+                    path.write_bytes(r.read(5_000_000))
+                got = str(path)
+            except Exception:
+                pass
+            GLib.idle_add(lambda: done(got) and False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def close(self):
+        self.closed = True
+        self.listeners.clear()
+        if self.proc is not None:
+            self.proc.force_exit()
+
+
+class MediaCard(Gtk.Box):
+    """Now playing: cover, title, artist, progress and the buttons. The window hides
+    while nothing plays (its cells stay kept)."""
+    INTERACTIVE = True
+
+    def __init__(self, media):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                         css_classes=["widget", "card", "media"], valign=Gtk.Align.START)
+        self.set_size_request(340, -1)
+        self.media, self.on_shown, self.art_url = media, None, None
+        top = Gtk.Box(spacing=14)
+        self.art_box = Gtk.Box(css_classes=["art"], overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
+        self.art_box.set_size_request(68, 68)
+        self.art_box.set_hexpand(False)          # not from the picture inside it
+        self.art_glyph = Gtk.Label(label=mdi("music-note"), css_classes=["art-glyph"], hexpand=True)
+        self.art = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True, hexpand=True, visible=False)
+        self.art_box.append(self.art_glyph)
+        self.art_box.append(self.art)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER, hexpand=True)
+        self.l_player = Gtk.Label(css_classes=["media-player"], xalign=0, ellipsize=3, max_width_chars=1)
+        self.l_title = Gtk.Label(css_classes=["media-title"], xalign=0, ellipsize=3, max_width_chars=1)
+        self.l_artist = Gtk.Label(css_classes=["media-artist"], xalign=0, ellipsize=3, max_width_chars=1)
+        for w in (self.l_player, self.l_title, self.l_artist):
+            w.set_hexpand(True)
+            text.append(w)
+        top.append(self.art_box)
+        top.append(text)
+        self.append(top)
+        bar = Gtk.Box(spacing=8)
+        self.l_pos = Gtk.Label(css_classes=["time"], width_chars=5, xalign=0)
+        self.progress = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER)
+        self.l_len = Gtk.Label(css_classes=["time"], width_chars=5, xalign=1)
+        for w in (self.l_pos, self.progress, self.l_len):
+            bar.append(w)
+        self.append(bar)
+        ctl = Gtk.Box(spacing=14, halign=Gtk.Align.CENTER)
+        ctl.append(glyph_button("skip-previous", lambda: media.command("previous"), tip="Previous"))
+        self.play = glyph_button("play", lambda: media.command("play-pause"), "main", tip="Play / pause")
+        ctl.append(self.play)
+        ctl.append(glyph_button("skip-next", lambda: media.command("next"), tip="Next"))
+        self.append(ctl)
+        self.state = None
+        media.listeners.append(self.update)
+        self.update(media.state)
+
+    @property
+    def shown(self):
+        return self.state is not None
+
+    @staticmethod
+    def clock(s):
+        s = int(s)
+        return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+    def update(self, st):
+        was, self.state = self.shown, st
+        st = st or {"player": "", "status": "", "title": "Nothing playing",
+                    "artist": "Music and videos show up here", "art": "", "length": 0}
+        self.l_player.set_label(st["player"].split(".")[0].upper())
+        self.l_title.set_label(st["title"] or "Unknown title")
+        self.l_artist.set_label(st["artist"])
+        set_glyph(self.play, "pause" if st["status"] == "Playing" else "play")
+        self.l_len.set_label(self.clock(st["length"]) if st["length"] else "")
+        self.set_art(st["art"])
+        self.tick()
+        if was != self.shown and self.on_shown:
+            self.on_shown()
+
+    def set_art(self, url):
+        if url == self.art_url:
+            return
+        self.art_url = url
+
+        def done(path):
+            if url != self.art_url:
+                return
+            ok = False
+            if path:
+                try:     # a 68 px square crop: a picture asks for its full size, the card would grow
+                    pb = GdkPixbuf.Pixbuf.new_from_file(path)
+                    side = 68
+                    k = side / min(pb.get_width(), pb.get_height())
+                    w, h = max(side, round(pb.get_width() * k)), max(side, round(pb.get_height() * k))
+                    pb = pb.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+                    pb = pb.new_subpixbuf((w - side) // 2, (h - side) // 2, side, side)
+                    _, png = pb.save_to_bufferv("png", [], [])
+                    self.art.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(png)))
+                    ok = True
+                except (GLib.Error, ZeroDivisionError):
+                    pass
+            self.art.set_visible(ok)
+            self.art_glyph.set_visible(not ok)
+        if url:
+            self.media.art_file(url, done)
+        else:
+            done(None)
+
+    def tick(self):
+        st = self.state
+        pos = self.media.position() if st else 0
+        self.l_pos.set_label(self.clock(pos) if st and st["length"] else "")
+        self.progress.set_fraction(pos / st["length"] if st and st["length"] else 0)
+
+    def close(self):
+        if self.update in self.media.listeners:
+            self.media.listeners.remove(self.update)
+
+
+class HomeAssistant:
+    """One WebSocket connection to Home Assistant for all the cards: subscribes to their
+    entities (live, compressed state updates) and calls services. Runs in a thread;
+    listeners are called in the GTK thread with the set of changed entity ids."""
+
+    def __init__(self, url, token, entities):
+        self.url, self.token = url.rstrip("/"), token
+        self.entities = sorted(set(entities))
+        self.states = {}                     # entity id -> {"state", "attributes"}
+        self.loaded = False                  # the first full list has come
+        self.status = "connecting" if url and token else "setup"
+        self.error = ""
+        self.listeners = []
+        self.ws, self.lock, self.next_id = None, threading.Lock(), 1
+        self.stop = threading.Event()
+        if self.status != "setup":
+            threading.Thread(target=self.run, daemon=True).start()
+
+    def ws_url(self):
+        u = self.url
+        for a, b in (("https://", "wss://"), ("http://", "ws://")):
+            if u.startswith(a):
+                return b + u[len(a):] + "/api/websocket"
+        return (u if u.startswith(("ws://", "wss://")) else "ws://" + u) + "/api/websocket"
+
+    def take_id(self):
+        with self.lock:
+            self.next_id += 1
+            return self.next_id
+
+    def run(self):
+        try:
+            from websockets.sync.client import connect
+        except ImportError:
+            self.report("error", "python-websockets is missing")
+            return
+        delay = 2
+        while not self.stop.is_set():
+            try:
+                with connect(self.ws_url(), open_timeout=10, max_size=16 * 2**20) as ws:
+                    json.loads(ws.recv(timeout=10))                    # auth_required
+                    ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+                    if json.loads(ws.recv(timeout=10)).get("type") != "auth_ok":
+                        self.report("error", "the token was refused")
+                        self.stop.wait(300)
+                        continue
+                    sub = self.take_id()
+                    ws.send(json.dumps({"id": sub, "type": "subscribe_entities", "entity_ids": self.entities}))
+                    with self.lock:
+                        self.ws = ws
+                    self.report("ok")
+                    delay = 2
+                    for raw in ws:
+                        msg = json.loads(raw)
+                        if msg.get("type") == "event" and msg.get("id") == sub:
+                            GLib.idle_add(self.apply, msg.get("event") or {})
+            except Exception as e:           # offline, refused, timed out, closed …
+                if not self.stop.is_set():
+                    self.report("error", str(e) or type(e).__name__)
+            finally:
+                with self.lock:
+                    self.ws = None
+            self.stop.wait(delay)
+            delay = min(delay * 2, 60)
+
+    def report(self, status, error=""):
+        def main():
+            self.status, self.error = status, error
+            self.notify(set())
+            return False
+        GLib.idle_add(main)
+
+    def apply(self, ev):
+        """subscribe_entities events: "a" full states, "c" changes (+ added, - removed
+        attributes), "r" removed entities."""
+        changed = set()
+        for eid, s in (ev.get("a") or {}).items():
+            self.states[eid] = {"state": s.get("s"), "attributes": dict(s.get("a") or {})}
+            changed.add(eid)
+        for eid, d in (ev.get("c") or {}).items():
+            cur = self.states.setdefault(eid, {"state": None, "attributes": {}})
+            plus, minus = d.get("+") or {}, d.get("-") or {}
+            if "s" in plus:
+                cur["state"] = plus["s"]
+            cur["attributes"].update(plus.get("a") or {})
+            for k in minus.get("a") or ():
+                cur["attributes"].pop(k, None)
+            changed.add(eid)
+        for eid in ev.get("r") or ():
+            self.states.pop(eid, None)
+            changed.add(eid)
+        if "a" in ev:                        # the full list: every row learns if it is missing
+            self.loaded = True
+            changed = set()
+        self.notify(changed)
+        return False
+
+    def notify(self, changed):
+        for f in list(self.listeners):
+            f(changed)
+
+    def call(self, domain, service, entity_id, data=None):
+        msg = {"id": self.take_id(), "type": "call_service", "domain": domain, "service": service,
+               "service_data": data or {}, "target": {"entity_id": entity_id}}
+
+        def send():
+            with self.lock:
+                ws = self.ws
+            if ws is not None:
+                try:
+                    ws.send(json.dumps(msg))
+                except Exception:
+                    pass
+        threading.Thread(target=send, daemon=True).start()
+
+    def close(self):
+        self.stop.set()
+        self.listeners.clear()
+        with self.lock:
+            ws = self.ws
+        if ws is not None:
+            threading.Thread(target=ws.close, daemon=True).start()
+
+
+TOGGLES = {"light", "switch", "fan", "input_boolean", "automation", "siren", "humidifier", "lock"}
+RUNS = {"scene": "turn_on", "script": "turn_on", "button": "press", "input_button": "press"}
+BINARY = {"door": ("Open", "Closed"), "window": ("Open", "Closed"), "garage_door": ("Open", "Closed"),
+          "opening": ("Open", "Closed"), "motion": ("Motion", "Clear"), "occupancy": ("Occupied", "Clear"),
+          "presence": ("Home", "Away"), "moisture": ("Wet", "Dry"), "smoke": ("Smoke", "Clear"),
+          "gas": ("Gas", "Clear"), "battery": ("Low", "OK"), "connectivity": ("Connected", "Offline"),
+          "lock": ("Unlocked", "Locked"), "plug": ("Plugged in", "Unplugged"), "power": ("Power", "No power"),
+          "problem": ("Problem", "OK"), "running": ("Running", "Stopped"), "vibration": ("Vibration", "Clear")}
+SENSOR_ICONS = {"temperature": "thermometer", "humidity": "water-percent", "power": "flash",
+                "energy": "lightning-bolt", "battery": "battery", "illuminance": "brightness-5",
+                "pressure": "gauge", "carbon_dioxide": "molecule-co2", "timestamp": "clock-outline",
+                "voltage": "sine-wave", "current": "current-ac", "pm25": "blur", "pm10": "blur",
+                "gas": "meter-gas", "monetary": "cash", "signal_strength": "wifi"}
+BINARY_ICONS = {"door": ("door-open", "door-closed"), "garage_door": ("garage-open", "garage"),
+                "window": ("window-open", "window-closed"), "opening": ("door-open", "door-closed"),
+                "motion": ("motion-sensor", "motion-sensor-off"), "occupancy": ("home-account", "home-outline"),
+                "presence": ("home-account", "home-outline"), "moisture": ("water", "water-off"),
+                "smoke": ("smoke-detector-alert", "smoke-detector"), "plug": ("power-plug", "power-plug-off"),
+                "connectivity": ("lan-connect", "lan-disconnect")}
+WEATHER = {"sunny": "weather-sunny", "clear-night": "weather-night", "cloudy": "weather-cloudy",
+           "partlycloudy": "weather-partly-cloudy", "fog": "weather-fog", "hail": "weather-hail",
+           "lightning": "weather-lightning", "lightning-rainy": "weather-lightning-rainy",
+           "pouring": "weather-pouring", "rainy": "weather-rainy", "snowy": "weather-snowy",
+           "snowy-rainy": "weather-snowy-rainy", "windy": "weather-windy",
+           "windy-variant": "weather-windy-variant", "exceptional": "weather-sunny-alert"}
+DOMAIN_ICONS = {"light": ("lightbulb", "lightbulb-outline"), "switch": ("toggle-switch", "toggle-switch-off-outline"),
+                "input_boolean": ("toggle-switch", "toggle-switch-off-outline"), "fan": ("fan", "fan-off"),
+                "automation": ("robot", "robot-off"), "lock": ("lock", "lock-open-variant"),
+                "cover": ("window-shutter-open", "window-shutter"), "climate": ("thermostat", "thermostat"),
+                "scene": ("palette", "palette"), "script": ("script-text", "script-text"),
+                "button": ("gesture-tap-button", "gesture-tap-button"),
+                "input_button": ("gesture-tap-button", "gesture-tap-button"),
+                "media_player": ("speaker", "speaker"), "person": ("account", "account"),
+                "device_tracker": ("cellphone", "cellphone"), "sun": ("white-balance-sunny", "weather-night")}
+
+
+def nice(s):
+    return str(s).replace("_", " ").capitalize() if s is not None else ""
+
+
+def number(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if f != f:                               # nan
+        return str(v)
+    return f"{f:.0f}" if abs(f) >= 100 or f == int(f) else f"{f:.1f}"
+
+
+class HARow(Gtk.Box):
+    """One entity: its icon, name and, by domain, a switch, buttons or its value."""
+
+    def __init__(self, ha, eid, name=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=2, css_classes=["ha-row"])
+        self.ha, self.eid, self.name = ha, eid, name
+        self.domain = d = eid.split(".", 1)[0]
+        self.busy, self.touched, self.dim_id = False, 0.0, 0
+        line = Gtk.Box(spacing=10)
+        self.glyph = Gtk.Label(css_classes=["glyph"], width_chars=2)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
+        self.l_name = Gtk.Label(css_classes=["stat-name"], xalign=0, ellipsize=3, max_width_chars=1, hexpand=True)
+        self.l_sub = Gtk.Label(css_classes=["ha-sub"], xalign=0, ellipsize=3, max_width_chars=1, hexpand=True,
+                               visible=d in ("light", "climate", "cover", "media_player", "weather", "fan"))
+        texts.append(self.l_name)
+        texts.append(self.l_sub)
+        line.append(self.glyph)
+        line.append(texts)
+        self.switch = self.value = self.play = self.scale = None
+        if d in TOGGLES:
+            self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+            self.switch.connect("state-set", self.on_switch)
+            line.append(self.switch)
+        elif d in RUNS:
+            line.append(glyph_button("play", lambda: self.act(d, RUNS[d]), tip="Run"))
+        elif d == "climate":
+            self.value = Gtk.Label(css_classes=["ha-value"], xalign=1)
+            line.append(self.value)
+            line.append(glyph_button("minus", lambda: self.nudge(-1), "small", tip="Lower"))
+            line.append(glyph_button("plus", lambda: self.nudge(1), "small", tip="Higher"))
+        elif d == "cover":
+            for icon, svc, tip in (("chevron-up", "open_cover", "Open"), ("stop", "stop_cover", "Stop"),
+                                   ("chevron-down", "close_cover", "Close")):
+                line.append(glyph_button(icon, lambda s=svc: self.act("cover", s), "small", tip=tip))
+        elif d == "media_player":
+            self.play = glyph_button("play", lambda: self.act("media_player", "media_play_pause"), tip="Play / pause")
+            line.append(self.play)
+        else:
+            self.value = Gtk.Label(css_classes=["ha-value"], xalign=1)
+            line.append(self.value)
+        self.append(line)
+        if d == "light":
+            self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
+            self.scale.set_draw_value(False)
+            self.scale.set_visible(False)            # once the light says it dims
+            self.scale.set_margin_start(30)
+            self.scale.connect("value-changed", self.on_dim)
+            self.append(self.scale)
+        self.update()
+
+    def st(self):
+        return self.ha.states.get(self.eid)
+
+    def act(self, domain, service, data=None):
+        self.ha.call(domain, service, self.eid, data)
+        self.touched = time.monotonic()
+        GLib.timeout_add(2500, lambda: self.update() and False)   # undo a switch HA ignored
+
+    def on_switch(self, _sw, on):
+        if not self.busy:
+            if self.domain == "lock":
+                self.act("lock", "lock" if on else "unlock")
+            else:
+                self.act(self.domain, "turn_on" if on else "turn_off")
+        return False
+
+    def on_dim(self, scale):
+        if self.busy:
+            return
+        self.touched = time.monotonic()
+        if self.dim_id:
+            GLib.source_remove(self.dim_id)
+
+        def send():
+            self.dim_id = 0
+            self.act("light", "turn_on", {"brightness_pct": int(scale.get_value())})
+            return False
+        self.dim_id = GLib.timeout_add(250, send)
+
+    def nudge(self, sign):
+        a = (self.st() or {}).get("attributes", {})
+        if a.get("temperature") is None:
+            return
+        step = float(a.get("target_temp_step") or 0.5)
+        t = round((float(a["temperature"]) + sign * step) / step) * step
+        lo, hi = a.get("min_temp"), a.get("max_temp")
+        t = max(float(lo), t) if lo is not None else t
+        t = min(float(hi), t) if hi is not None else t
+        a["temperature"] = t                     # shown now, HA's answer follows
+        self.act("climate", "set_temperature", {"temperature": t})
+        self.update()
+
+    def update(self):
+        st = self.st()
+        d = self.domain
+        a = st["attributes"] if st else {}
+        s = st["state"] if st else None
+        self.l_name.set_label(self.name or a.get("friendly_name") or self.eid)
+        gone = s in (None, "unavailable", "unknown") and d not in ("scene", "button", "input_button")
+        on = {"lock": s == "locked", "cover": s in ("open", "opening"), "media_player": s == "playing",
+              "person": s == "home", "device_tracker": s == "home",
+              "climate": s not in (None, "off", "unavailable"), "sun": s == "above_horizon",
+              "sensor": True, "weather": True}.get(d, s == "on")
+        for cls, yes in (("on", on and not gone), ("gone", gone)):
+            (self.add_css_class if yes else self.remove_css_class)(cls)
+        self.glyph.set_label(self.icon(d, s, a, on))
+        missing = "…" if not self.ha.loaded else ("Unavailable" if st else "Not found")
+        sub = ""
+        if d == "light":
+            pct = round(a["brightness"] / 2.55) if on and a.get("brightness") is not None else None
+            sub = ("On" + (f"  ·  {pct}%" if pct else "")) if on else "Off"
+            dims = any(m not in ("onoff", "unknown") for m in a.get("supported_color_modes") or [])
+            if self.scale.get_visible() != dims:
+                self.scale.set_visible(dims)
+            if pct and time.monotonic() - self.touched > 2 and not self.dim_id:
+                self.busy = True
+                self.scale.set_value(pct)
+                self.busy = False
+            self.scale.set_sensitive(on and not gone)
+        elif d == "fan":
+            sub = (f"On  ·  {a['percentage']}%" if a.get("percentage") else "On") if on else "Off"
+        elif d == "climate":
+            now, target = a.get("current_temperature"), a.get("temperature")
+            self.value.set_label(f"{number(now)}°" if now is not None else "")
+            sub = nice(a.get("hvac_action") or s) + (f"  ·  set {number(target)}°" if target is not None else "")
+        elif d == "cover":
+            pos = a.get("current_position")
+            sub = nice(s) + (f"  ·  {pos}%" if pos is not None else "")
+        elif d == "media_player":
+            sub = "  –  ".join(x for x in (a.get("media_title"), a.get("media_artist")) if x) or nice(s)
+            set_glyph(self.play, "pause" if s == "playing" else "play")
+        elif d == "weather":
+            sub = nice(s).replace("Partlycloudy", "Partly cloudy").replace("Clear-night", "Clear")
+            t = a.get("temperature")
+            self.value.set_label(f"{number(t)}{a.get('temperature_unit', '°')}" if t is not None else "")
+        elif self.value is not None:
+            self.value.set_label(self.text(d, s, a))
+        if gone:
+            sub = missing
+            if self.value is not None:
+                self.value.set_label("")
+        self.l_sub.set_label(sub)
+        if self.switch is not None:
+            self.busy = True
+            self.switch.set_active(on)
+            self.switch.set_state(on)
+            self.switch.set_sensitive(not gone)
+            self.busy = False
+        if self.value is not None and gone and not self.l_sub.get_visible():
+            self.value.set_label(missing)
+
+    @staticmethod
+    def text(d, s, a):
+        if d == "binary_sensor":
+            yes, no = BINARY.get(a.get("device_class"), ("On", "Off"))
+            return yes if s == "on" else no
+        if d in ("person", "device_tracker"):
+            return {"home": "Home", "not_home": "Away"}.get(s, nice(s))
+        if d == "sun":
+            return "Up" if s == "above_horizon" else "Down"
+        if a.get("device_class") == "timestamp":
+            try:
+                t = dt.datetime.fromisoformat(s).astimezone()
+                return t.strftime("%H:%M" if t.date() == dt.date.today() else "%-d %b, %H:%M")
+            except (TypeError, ValueError):
+                return nice(s)
+        unit = a.get("unit_of_measurement") or ""
+        try:
+            float(s)
+        except (TypeError, ValueError):
+            return nice(s)
+        return f"{number(s)}{unit}" if unit in ("", "%", "°C", "°F", "°") else f"{number(s)} {unit}"
+
+    @staticmethod
+    def icon(d, s, a, on):
+        if str(a.get("icon", "")).startswith("mdi:"):
+            return mdi(a["icon"])
+        dc = a.get("device_class")
+        if d == "weather":
+            return mdi(WEATHER.get(s, "weather-partly-cloudy"))
+        if d == "sensor":
+            return mdi(SENSOR_ICONS.get(dc, "eye"))
+        if d == "binary_sensor":
+            yes, no = BINARY_ICONS.get(dc, ("checkbox-marked-circle", "checkbox-blank-circle-outline"))
+            return mdi(yes if on else no)
+        if d == "switch" and dc == "outlet":
+            return mdi("power-plug" if on else "power-plug-off")
+        if d == "media_player" and dc == "tv":
+            return mdi("television")
+        if d == "cover" and dc in ("garage", "blind"):
+            return mdi({"garage": ("garage-open", "garage"), "blind": ("blinds-open", "blinds")}[dc][0 if on else 1])
+        yes, no = DOMAIN_ICONS.get(d, ("eye", "eye"))
+        return mdi(yes if on else no)
+
+
+class HACard(Gtk.Box):
+    """A Home Assistant card: a title and a row per entity, live."""
+    INTERACTIVE = True
+
+    def __init__(self, ha, card):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                         css_classes=["widget", "card", "ha"], valign=Gtk.Align.START)
+        self.set_size_request(300, -1)
+        self.ha, self.on_resize = ha, None
+        head = Gtk.Box(spacing=8, margin_bottom=4)
+        head.append(Gtk.Label(label=mdi("home-assistant"), css_classes=["glyph"]))
+        head.append(Gtk.Label(label=(card.get("title") or "Home").upper(), css_classes=["month"],
+                              xalign=0, hexpand=True, ellipsize=3, max_width_chars=1))
+        self.dot = Gtk.Label(label="●", css_classes=["ha-dot"])
+        head.append(self.dot)
+        self.append(head)
+        self.rows = []
+        for e in card.get("entities") or []:
+            eid, name = (e.get("entity"), e.get("name")) if isinstance(e, dict) else (e, None)
+            if isinstance(eid, str) and "." in eid:
+                self.rows.append(HARow(ha, eid, name))
+                self.append(self.rows[-1])
+        if not self.rows:
+            self.append(Gtk.Label(label="No entities yet: add some in Settings > Desktop",
+                                  css_classes=["ha-sub"], xalign=0, wrap=True))
+        ha.listeners.append(self.update)
+        self.update(set())
+
+    def update(self, changed):
+        ha = self.ha
+        for c in ("ok", "bad"):
+            self.dot.remove_css_class(c)
+        self.dot.add_css_class("ok" if ha.status == "ok" else "bad" if ha.status in ("error", "setup") else "wait")
+        self.dot.set_tooltip_text({"ok": "Connected", "connecting": "Connecting …",
+                                   "setup": "Set up Home Assistant in Settings > Desktop"}.get(
+                                       ha.status, f"Home Assistant: {ha.error}"))
+        before = [r.scale.get_visible() for r in self.rows if r.scale is not None]
+        for r in self.rows:
+            if not changed or r.eid in changed:
+                r.update()
+        if before != [r.scale.get_visible() for r in self.rows if r.scale is not None] and self.on_resize:
+            self.on_resize()                     # a light turned out to dim: the card got taller
+
+    def close(self):
+        if self.update in self.ha.listeners:
+            self.ha.listeners.remove(self.update)
+
+
+ANSI = None
+
+
+class CommandCard(Gtk.Box):
+    """Any app's or script's output: runs a command every so often, shows its first lines."""
+
+    def __init__(self, spec):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                         css_classes=["widget", "card", "cmd"], valign=Gtk.Align.START)
+        self.set_size_request(300, -1)
+        self.command = spec.get("command") or ""
+        self.every = max(2, int(spec.get("every") or 30))
+        self.lines = max(1, min(30, int(spec.get("lines") or 5)))
+        head = Gtk.Box(spacing=8)
+        head.append(Gtk.Label(label=mdi(spec.get("icon") or "console"), css_classes=["glyph"]))
+        head.append(Gtk.Label(label=(spec.get("title") or "Command").upper(), css_classes=["month"], xalign=0,
+                              hexpand=True, ellipsize=3, max_width_chars=1))
+        self.append(head)
+        self.out = Gtk.Label(css_classes=["cmd-out"], xalign=0, yalign=0, ellipsize=3, max_width_chars=34,
+                             hexpand=True)
+        self.show_text("…")
+        self.append(self.out)
+        self.due, self.proc = 0.0, None
+        self.tick()
+
+    def show_text(self, text):
+        global ANSI
+        if ANSI is None:
+            import re
+            ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+        rows = ANSI.sub("", text).expandtabs(4).splitlines()[:self.lines]
+        self.out.set_label("\n".join(rows + [""] * (self.lines - len(rows))))
+
+    def tick(self):
+        if self.proc is not None or time.monotonic() < self.due or not self.command:
+            return
+        try:
+            self.proc = Gio.Subprocess.new(["sh", "-c", self.command],
+                                           Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
+        except GLib.Error as e:
+            self.show_text(e.message)
+            self.due = time.monotonic() + self.every
+            return
+        proc = self.proc
+        GLib.timeout_add_seconds(20, lambda: (proc.force_exit() if proc is self.proc else None) and False)
+        proc.communicate_async(None, None, self.done)
+
+    def done(self, proc, res):
+        try:
+            _, out, _ = proc.communicate_finish(res)
+            text = out.get_data().decode(errors="replace") if out else ""
+        except GLib.Error as e:
+            text = e.message
+        if proc is self.proc:
+            self.proc = None
+            self.due = time.monotonic() + self.every
+            self.show_text(text)
+
+    def close(self):
+        if self.proc is not None:
+            self.proc.force_exit()
+            self.proc = None
+        self.command = ""
+
+
 def natural(widget):
     _, w, _, _ = widget.measure(Gtk.Orientation.HORIZONTAL, -1)
     _, h, _, _ = widget.measure(Gtk.Orientation.VERTICAL, w)
@@ -525,9 +1313,9 @@ def natural(widget):
 class WidgetWin(Gtk.Window):
     """One widget, a layer surface of its own so the compositor blurs behind its glass
     (namespace hotaru-widgets) but not behind the icons. Clicks go through it to the
-    desktop under it."""
+    desktop under it, unless it has buttons (INTERACTIVE)."""
 
-    def __init__(self, app, key):
+    def __init__(self, app, key, content):
         super().__init__(application=app, decorated=False, css_classes=["widgetwin"])
         LS.init_for_window(self)
         LS.set_layer(self, LS.Layer.BOTTOM)
@@ -536,10 +1324,33 @@ class WidgetWin(Gtk.Window):
         LS.set_exclusive_zone(self, 0)               # same origin as the desktop's grid
         LS.set_anchor(self, LS.Edge.TOP, True)
         LS.set_anchor(self, LS.Edge.LEFT, True)
-        self.key, self.mon = key, None
-        self.content = WIDGET_CLASSES[key]()
-        self.set_child(self.content)
-        self.connect("realize", lambda w: w.get_surface().set_input_region(cairo.Region()))
+        self.key, self.mon, self.placed = key, None, False
+        self.content = content
+        self.set_child(content)
+        if not getattr(content, "INTERACTIVE", False):
+            self.connect("realize", lambda w: w.get_surface().set_input_region(cairo.Region()))
+        if hasattr(content, "on_shown"):
+            content.on_shown = self.sync_shown
+        if hasattr(content, "on_resize"):
+            content.on_resize = app.queue_relayout
+
+    def sync_shown(self):
+        """Mapped once it has a place, unless it has nothing to show (media: nothing plays)."""
+        want = self.placed and getattr(self.content, "shown", True)
+        if want and not self.get_visible():
+            self.present()
+        elif not want and self.get_visible():
+            self.set_visible(False)
+
+    def remap(self):
+        """Back on top of a desktop window made after it (they share the layer)."""
+        if self.get_visible():
+            self.set_visible(False)
+        self.mon = None
+
+    def drop(self):
+        getattr(self.content, "close", lambda: None)()
+        self.destroy()
 
     def put(self, mon, x, y):
         LS.set_margin(self, LS.Edge.LEFT, int(x))
@@ -549,8 +1360,8 @@ class WidgetWin(Gtk.Window):
                 self.set_visible(False)              # a layer surface moves monitor on remap
             LS.set_monitor(self, mon)
             self.mon = mon
-        if not self.get_visible():
-            self.present()
+        self.placed = True
+        self.sync_shown()
 
 
 class Wiggle(Gtk.Widget):
@@ -1263,8 +2074,13 @@ class Editor:
         card.append(acts)
         return card
 
-    def build(self):
+    def close_copies(self):
+        for c in self.copies:
+            getattr(c, "close", lambda: None)()
         self.copies = []
+
+    def build(self):
+        self.close_copies()
         sizes = self.app.sizes
         for ew in self.wins.values():
             while (c := ew.fixed.get_first_child()) is not None:
@@ -1274,8 +2090,9 @@ class Editor:
             ew = self.wins.get(s)
             if ew is None:
                 continue
-            if k in WIDGET_CLASSES:
-                inner = WIDGET_CLASSES[k]()
+            if k in self.app.wwins:
+                inner = self.app.make_widget(k)
+                inner.set_can_target(False)          # a drag, not a click on its switches
                 self.copies.append(inner)
                 nat = self.app.naturals.get(k) or natural(inner)
                 x, y = item_xy(sizes, c, r, self.spans[k], nat, screen_width(ew.mon))
@@ -1361,7 +2178,7 @@ class Editor:
         for ew in self.wins.values():
             ew.destroy()
         self.wins = {}
-        self.copies = []
+        self.close_copies()
         app = self.app
         app.editor = None
         for w in list(app.wins.values()) + list(app.wwins.values()):
@@ -1380,6 +2197,10 @@ class App(Gtk.Application):
         self.cfg = None
         self.wins = {}                             # screen -> Window
         self.wwins = {}                            # widget key -> WidgetWin
+        self.wspecs = {}                           # widget key -> what it is made from
+        self.media = None                          # Media, while a media widget is on
+        self.ha, self.ha_key, self.ha_gen = None, None, 0
+        self.relayout_id = 0
         self.entries = []
         self.layout = load_layout()                # screen -> {key: (col, row)}
         self.saved = None                          # what the file holds
@@ -1453,22 +2274,80 @@ class App(Gtk.Application):
         for s in list(self.wins):
             if s not in want or self.wins[s].mon is not want[s]:
                 self.wins.pop(s).destroy()
+        fresh = False
         for s, m in want.items():
             if s not in self.wins:
                 self.wins[s] = Window(self, m)
                 self.wins[s].present()
-        # widgets
-        keys = [k for k, n in WIDGETS.items() if cfg["widgets"] and cfg[n] and (k != "::system" or psutil)]
+                fresh = True
+        # widgets: made again when what they are made from changed
+        specs = self.widget_specs(cfg)
         for k in list(self.wwins):
-            if k not in keys:
-                self.wwins.pop(k).destroy()
-        for k in keys:
+            if specs.get(k) != self.wspecs.get(k):
+                self.wwins.pop(k).drop()
+        self.wspecs = specs
+        if fresh:
+            for ww in self.wwins.values():
+                ww.remap()
+        for k in specs:
             if k not in self.wwins:
-                self.wwins[k] = WidgetWin(self, k)
+                self.wwins[k] = WidgetWin(self, k, self.make_widget(k))
+        if self.media is not None and "::media" not in specs:
+            self.media.close()
+            self.media = None
         if old is None or any(old[k] != cfg[k] for k in ("size", "home", "trash", "icons")):
             self.reload()
         else:
             self.relayout()
+
+    def widget_specs(self, cfg):
+        """{key: spec} of the widgets to show, in order; a widget is made again when its spec changes."""
+        specs = {}
+        ha = cfg["ha"] if cfg["widgets"] else {"cards": []}
+        ents = {e.get("entity") if isinstance(e, dict) else e for c in ha["cards"] for e in c.get("entities") or []}
+        self.set_ha((ha["url"], ha["token"], tuple(sorted(e for e in ents if isinstance(e, str))))
+                    if ha["cards"] else None)
+        if not cfg["widgets"]:
+            return specs
+        for k, n in WIDGETS.items():
+            if cfg[n] and (k != "::system" or psutil):
+                specs[k] = ("builtin",)
+        if cfg["media"]:
+            specs["::media"] = ("media",)
+        for c in ha["cards"]:
+            specs[f"::ha:{c['id']}"] = ("ha", self.ha_gen, json.dumps(c, sort_keys=True))
+        for c in cfg["custom"]:
+            specs[f"::cmd:{c['id']}"] = ("cmd", json.dumps(c, sort_keys=True))
+        return specs
+
+    def set_ha(self, key):
+        """The one Home Assistant connection, for (url, token, entities); None: none."""
+        if key == self.ha_key:
+            return
+        if self.ha is not None:
+            self.ha.close()
+        self.ha_key, self.ha_gen = key, self.ha_gen + 1
+        self.ha = HomeAssistant(*key) if key else None
+
+    def make_widget(self, k):
+        kind = self.wspecs[k][0]
+        if kind == "media":
+            if self.media is None:
+                self.media = Media()
+            return MediaCard(self.media)
+        if kind == "ha":
+            return HACard(self.ha, json.loads(self.wspecs[k][2]))
+        if kind == "cmd":
+            return CommandCard(json.loads(self.wspecs[k][1]))
+        return WIDGET_CLASSES[k]()
+
+    def queue_relayout(self):
+        def go():
+            self.relayout_id = 0
+            self.relayout()
+            return False
+        if not self.relayout_id:
+            self.relayout_id = GLib.timeout_add(300, go)
 
     def replug(self):
         cfg, self.cfg = self.cfg, None
@@ -1480,7 +2359,7 @@ class App(Gtk.Application):
 
     @staticmethod
     def mtimes():
-        return tuple(p.stat().st_mtime if p.exists() else 0 for p in (DESKTOP, PALETTE))
+        return tuple(p.stat().st_mtime if p.exists() else 0 for p in (DESKTOP, PALETTE, HA_TOKEN))
 
     def watch(self):
         now = self.mtimes()
@@ -1494,10 +2373,8 @@ class App(Gtk.Application):
         return True
 
     def tick(self):
-        for ww in self.wwins.values():
-            ww.content.tick()
-        for c in self.editor.copies if self.editor else ():
-            c.tick()
+        for c in [ww.content for ww in self.wwins.values()] + (self.editor.copies if self.editor else []):
+            getattr(c, "tick", lambda: None)()
         return True
 
     # ── items and where they go ──────────────────────────────────────────
@@ -1589,7 +2466,8 @@ class App(Gtk.Application):
 
     def arrange(self):
         """Icons by name from the top left; the widgets stay."""
-        self.layout = {s: {k: v for k, v in cells.items() if k in WIDGETS} for s, cells in self.layout.items()}
+        self.layout = {s: {k: v for k, v in cells.items() if k.startswith("::") and k not in (HOME_KEY, TRASH_KEY)}
+                       for s, cells in self.layout.items()}
         self.relayout()
 
     def commit(self, place):

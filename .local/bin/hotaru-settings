@@ -109,6 +109,8 @@ def read_json(path, default):
 # written to ember/user.lua, which hyprland.lua loads after its own modules, so
 # the hand-written config stays untouched and "reset" just drops the override.
 DESKTOP = HOME / ".config" / "hotaru" / "desktop.json"
+# the Home Assistant token: 0600, outside ~/.config so it never lands in the dotfiles
+HA_TOKEN = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local" / "state")) / "hotaru" / "homeassistant-token"
 USER_LUA = HOME / ".config" / "hypr" / "ember" / "user.lua"
 HYPRIDLE = HOME / ".config" / "hypr" / "hypridle.conf"
 ALACRITTY = HOME / ".config" / "alacritty" / "alacritty.toml"
@@ -2319,11 +2321,16 @@ class HotaruWindow(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title="Widgets")
         widget_rows = []
         for path, title, sub in (("widgets.clock", "Clock", ""), ("widgets.calendar", "Calendar", ""),
-                                 ("widgets.system", "System stats", "CPU, memory, disk, battery")):
+                                 ("widgets.system", "System stats", "CPU, memory, disk, battery"),
+                                 ("widgets.media", "Now playing",
+                                  "Spotify, browsers, mpv … with buttons; hidden while nothing plays")):
             r = self.d_switch(path, True, title, sub)
             g.add(r)
             widget_rows.append(r)
         page.add(g)
+        for g in self.desk_integrations():
+            page.add(g)
+            widget_rows.append(g)
 
         g = Adw.PreferencesGroup(title="Icons",
                                  description="Double-click opens, drag to arrange, right-click for more.")
@@ -2356,6 +2363,335 @@ class HotaruWindow(Adw.ApplicationWindow):
         g.add(Adw.ActionRow(title="Dropdown terminal", subtitle="SUPER+^ shows and hides it"))
         page.add(g)
         return page
+
+    # ── desktop: Home Assistant cards and command widgets ────────────────
+    @staticmethod
+    def new_id():
+        return "%06x" % random.getrandbits(24)
+
+    @staticmethod
+    def ha_token():
+        try:
+            return HA_TOKEN.read_text().strip()
+        except OSError:
+            return ""
+
+    @staticmethod
+    def ha_fetch(url, token):
+        """{entity id: name} from Home Assistant's REST API, or raises ValueError(why)."""
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(url.rstrip("/") + "/api/states",
+                                     headers={"Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                states = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            raise ValueError("The token was refused" if e.code == 401 else f"Home Assistant said {e.code} {e.reason}")
+        except urllib.error.URLError as e:
+            raise ValueError(f"Can't reach it: {e.reason}")
+        except (OSError, ValueError) as e:
+            raise ValueError(f"Can't reach it: {e}")
+        return {s["entity_id"]: (s.get("attributes") or {}).get("friendly_name") or s["entity_id"]
+                for s in states if isinstance(s, dict) and "entity_id" in s}
+
+    def ha_cards(self):
+        w = self.desk.setdefault("widgets", {})
+        if not isinstance(w.get("homeassistant"), dict):
+            w["homeassistant"] = {}
+        if not isinstance(w["homeassistant"].get("cards"), list):
+            w["homeassistant"]["cards"] = []
+        return w["homeassistant"]["cards"]
+
+    def desk_integrations(self):
+        """The Home Assistant and command widget groups of the desktop page."""
+        esc = GLib.markup_escape_text
+        self._ha_ents = getattr(self, "_ha_ents", {})
+        self._ha_open = getattr(self, "_ha_open", set())
+        groups = []
+
+        g = Adw.PreferencesGroup(
+            title="Home Assistant",
+            description="Cards with your devices on the desktop, live: switch lights, see sensors, "
+                        "run scenes. Make a token in Home Assistant under your profile > Security > "
+                        "Long-lived access tokens. It is kept on this PC only, not in the dotfiles.")
+        url = self.d_entry("widgets.homeassistant.url", "", "Address, e.g. http://homeassistant.local:8123",
+                           conv=lambda v: (v if not v or "://" in v else "http://" + v).rstrip("/"))
+        g.add(url)
+        tok = Adw.PasswordEntryRow(title="Access token" + ("  (saved)" if self.ha_token() else ""),
+                                   show_apply_button=True)
+        g.add(tok)
+        status = Adw.ActionRow(title="Connection", subtitle="Not set up yet")
+        again = Gtk.Button(label="Check", valign=Gtk.Align.CENTER)
+        status.add_suffix(again)
+        g.add(status)
+        groups.append(g)
+
+        def check(*_):
+            u, t = self.d_get("widgets.homeassistant.url", ""), self.ha_token()
+            if not u or not t:
+                status.set_subtitle("Add the address and a token first")
+                return False
+            status.set_subtitle("Checking …")
+
+            def work():
+                try:
+                    res = (True, self.ha_fetch(u, t))
+                except ValueError as e:
+                    res = (False, str(e))
+                GLib.idle_add(done, res)
+
+            def done(res):
+                ok, v = res
+                if ok:
+                    self._ha_ents = v
+                    status.set_subtitle(f"Connected  ·  {len(v)} entities")
+                    fill()
+                else:
+                    status.set_subtitle(v)
+                return False
+            threading.Thread(target=work, daemon=True).start()
+            return False
+
+        def save_token(w):
+            t = w.get_text().strip()
+            if t:
+                HA_TOKEN.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(HA_TOKEN, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(t + "\n")
+                os.chmod(HA_TOKEN, 0o600)
+            else:
+                HA_TOKEN.unlink(missing_ok=True)
+            w.set_text("")
+            w.set_title("Access token" + ("  (saved)" if t else ""))
+            self.toast("Token saved" if t else "Token removed")
+            check()
+        tok.connect("apply", save_token)
+        url.connect("apply", lambda *_: GLib.idle_add(check))
+        again.connect("clicked", check)
+
+        cg = Adw.PreferencesGroup(title="Home Assistant cards",
+                                  description="Each card is a widget of its own: move it with Edit desktop.")
+        add = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER,
+                         tooltip_text="Add a card", css_classes=["flat"])
+        cg.set_header_suffix(add)
+        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        cg.add(lb)
+        groups.append(cg)
+
+        def eid_of(e):
+            return e.get("entity") if isinstance(e, dict) else e
+
+        def changed(card):
+            self.save_desk()
+            self._ha_open.add(card["id"])
+            GLib.idle_add(lambda: fill() and False)     # not inside the clicked row's own handler
+
+        def card_row(card):
+            card.setdefault("id", self.new_id())
+            ents = card.setdefault("entities", [])
+            exp = Adw.ExpanderRow(title=esc(card.get("title") or "Home"),
+                                  subtitle=f"{len(ents)} entit{'y' if len(ents) == 1 else 'ies'}",
+                                  expanded=card["id"] in self._ha_open)
+            exp.add_prefix(Gtk.Image(icon_name="go-home-symbolic"))
+            exp.connect("notify::expanded", lambda w, _: (self._ha_open.add if w.get_expanded()
+                                                          else self._ha_open.discard)(card["id"]))
+            title = Adw.EntryRow(title="Title", text=card.get("title", ""), show_apply_button=True)
+
+            def set_title(w):
+                card["title"] = w.get_text().strip()
+                exp.set_title(esc(card["title"] or "Home"))
+                self.save_desk()
+            title.connect("apply", set_title)
+            exp.add_row(title)
+            for i, e in enumerate(ents):
+                eid = eid_of(e) or ""
+                name = (e.get("name") if isinstance(e, dict) else None) or self._ha_ents.get(eid)
+                r = Adw.ActionRow(title=esc(name or eid), subtitle=esc(eid) if name else "")
+                up = Gtk.Button(icon_name="go-up-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                                tooltip_text="Move up", sensitive=i > 0)
+                rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                                tooltip_text="Remove from the card")
+                up.connect("clicked", lambda _b, i=i: (ents.insert(i - 1, ents.pop(i)), changed(card)))
+                rm.connect("clicked", lambda _b, i=i: (ents.pop(i), changed(card)))
+                r.add_suffix(up)
+                r.add_suffix(rm)
+                exp.add_row(r)
+            pick = Adw.ActionRow(title="Add entities …", activatable=True)
+            pick.add_suffix(Gtk.Image(icon_name="list-add-symbolic"))
+            pick.connect("activated", lambda *_: self.ha_pick(card, lambda: changed(card)))
+            exp.add_row(pick)
+            drop = Adw.ActionRow(title="Remove this card", activatable=True, css_classes=["error"])
+            drop.add_suffix(Gtk.Image(icon_name="user-trash-symbolic"))
+
+            def remove(*_):
+                self.ha_cards()[:] = [c for c in self.ha_cards() if c is not card]
+                self.save_desk()
+                GLib.idle_add(lambda: fill() and False)
+            drop.connect("activated", remove)
+            exp.add_row(drop)
+            exp.set_expanded(card["id"] in self._ha_open)
+            return exp
+
+        def fill():
+            lb.remove_all()
+            cards = [c for c in self.ha_cards() if isinstance(c, dict)]
+            for c in cards:
+                lb.append(card_row(c))
+            if not cards:
+                lb.append(Adw.ActionRow(title="No cards yet", subtitle="Add one with +"))
+
+        def add_card(*_):
+            card = {"id": self.new_id(), "title": "Home", "entities": []}
+            self.ha_cards().append(card)
+            changed(card)
+            self.ha_pick(card, lambda: changed(card))
+        add.connect("clicked", add_card)
+        fill()
+        if self.d_get("widgets.homeassistant.url", "") and self.ha_token():
+            GLib.idle_add(check)
+
+        # command widgets
+        xg = Adw.PreferencesGroup(
+            title="Command widgets",
+            description="For any other app: the first lines a command or script prints, run again every "
+                        "so often. For example  checkupdates | wc -l  or  playerctl metadata.")
+        addx = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER,
+                          tooltip_text="Add a command widget", css_classes=["flat"])
+        xg.set_header_suffix(addx)
+        xlb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        xg.add(xlb)
+        groups.append(xg)
+
+        def customs():
+            w = self.desk.setdefault("widgets", {})
+            if not isinstance(w.get("custom"), list):
+                w["custom"] = []
+            return w["custom"]
+
+        def xrow(c, expanded=False):
+            c.setdefault("id", self.new_id())
+            exp = Adw.ExpanderRow(title=esc(c.get("title") or "Command"), subtitle=esc(c.get("command") or "no command yet"),
+                                  expanded=expanded)
+            exp.add_prefix(Gtk.Image(icon_name="utilities-terminal-symbolic"))
+            for key, label in (("title", "Title"), ("command", "Command")):
+                e = Adw.EntryRow(title=label, text=str(c.get(key, "")), show_apply_button=True)
+
+                def apply(w, key=key):
+                    c[key] = w.get_text().strip()
+                    exp.set_title(esc(c.get("title") or "Command"))
+                    exp.set_subtitle(esc(c.get("command") or "no command yet"))
+                    self.save_desk()
+                e.connect("apply", apply)
+                exp.add_row(e)
+            for key, label, lo, hi, default in (("every", "Run every (seconds)", 2, 86400, 30),
+                                                ("lines", "Lines shown", 1, 30, 5)):
+                sp = Adw.SpinRow.new_with_range(lo, hi, 1)
+                sp.set_title(label)
+                sp.set_value(float(c.get(key) or default))
+
+                def spin(w, _p, key=key):
+                    c[key] = int(w.get_value())
+                    self.save_desk()
+                sp.connect("notify::value", spin)
+                exp.add_row(sp)
+            drop = Adw.ActionRow(title="Remove this widget", activatable=True, css_classes=["error"])
+            drop.add_suffix(Gtk.Image(icon_name="user-trash-symbolic"))
+
+            def remove(*_):
+                customs()[:] = [x for x in customs() if x is not c]
+                self.save_desk()
+                GLib.idle_add(lambda: xfill() and False)
+            drop.connect("activated", remove)
+            exp.add_row(drop)
+            exp.set_expanded(expanded)
+            return exp
+
+        def xfill(open_id=None):
+            xlb.remove_all()
+            items = [c for c in customs() if isinstance(c, dict)]
+            for c in items:
+                xlb.append(xrow(c, c.get("id") == open_id))
+            if not items:
+                xlb.append(Adw.ActionRow(title="No command widgets", subtitle="Add one with +"))
+
+        def add_custom(*_):
+            c = {"id": self.new_id(), "title": "", "command": "", "every": 30, "lines": 5}
+            customs().append(c)
+            self.save_desk()
+            xfill(open_id=c["id"])
+        addx.connect("clicked", add_custom)
+        xfill()
+        return groups
+
+    def ha_pick(self, card, done):
+        """Pick a card's entities from everything Home Assistant has; done() when closed."""
+        if not self._ha_ents:
+            u, t = self.d_get("widgets.homeassistant.url", ""), self.ha_token()
+            if not u or not t:
+                self.toast("Add the Home Assistant address and a token first")
+                return
+
+            def work():
+                try:
+                    res = self.ha_fetch(u, t)
+                except ValueError as e:
+                    res = str(e)
+                GLib.idle_add(got, res)
+
+            def got(res):
+                if isinstance(res, str):
+                    self.toast(f"Home Assistant: {res}")
+                else:
+                    self._ha_ents = res
+                    self.ha_pick(card, done)
+                return False
+            threading.Thread(target=work, daemon=True).start()
+            return
+        esc = GLib.markup_escape_text
+        chosen = {e.get("entity") if isinstance(e, dict) else e for e in card.get("entities", [])}
+        dlg = Adw.Dialog(title=f"Add to “{card.get('title') or 'Home'}”", content_width=480, content_height=600)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_start=12,
+                      margin_end=12, margin_bottom=12)
+        search = Gtk.SearchEntry(placeholder_text="Search names and ids, e.g. light kitchen")
+        box.append(search)
+        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        rows = []
+        for eid, name in sorted(self._ha_ents.items(), key=lambda kv: (kv[0].split(".")[0], kv[1].casefold())):
+            row = Adw.ActionRow(title=esc(name), subtitle=esc(eid), activatable=True)
+            mark = Gtk.Image(icon_name="object-select-symbolic", visible=eid in chosen)
+            row.add_suffix(mark)
+
+            def toggle(_r, eid=eid, mark=mark):
+                if eid in chosen:
+                    chosen.discard(eid)
+                    card["entities"] = [e for e in card["entities"]
+                                        if (e.get("entity") if isinstance(e, dict) else e) != eid]
+                else:
+                    chosen.add(eid)
+                    card["entities"].append(eid)
+                mark.set_visible(eid in chosen)
+                self.save_desk()
+            row.connect("activated", toggle)
+            lb.append(row)
+            rows.append((f"{eid} {name}".casefold(), row))
+
+        def filt(e):
+            words = e.get_text().casefold().split()
+            for hay, r in rows:
+                r.set_visible(all(w in hay for w in words))
+        search.connect("search-changed", filt)
+        sc = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        sc.set_child(lb)
+        box.append(sc)
+        tv.set_content(box)
+        dlg.set_child(tv)
+        dlg.connect("closed", lambda *_: done())
+        dlg.present(self)
+        search.grab_focus()
 
     # ── dock ─────────────────────────────────────────────────────────────
     def page_dock(self):

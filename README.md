@@ -76,7 +76,9 @@ Everything is set up in Hotaru Settings → Lighting.
 - **Shortcuts** can be changed in Settings; `Super + H` lists them all.
 - **Terminals:** one font, opacity and palette for Alacritty, kitty, foot,
   Ghostty and Konsole.
-- **Dock, desktop icons and widgets**, and a palette-drawn icon theme.
+- **Dock, desktop icons and widgets:** clock, calendar, system stats, now playing,
+  live Home Assistant cards and widgets that show any command's output, arranged
+  on a grid with Edit desktop. Plus a palette-drawn icon theme.
 - **Screenshots and recording** with a preview card, plus a lock screen, clipboard
   history and a dropdown terminal (`Super + ^`).
 - **Hotaru Update:** repo, AUR, Flatpak and Hotaru updates in one place.
