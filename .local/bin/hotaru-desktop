@@ -257,9 +257,6 @@ def css(p):
     .widget scrollbar {{ background: transparent; border: none; }}
     .widget scrollbar slider {{ background: {a(p['text'], 0.25)}; border: none; border-radius: 2px;
                         min-width: 4px; }}
-    window.edit .grip {{ background: #{acc}; color: #{p['base']}; border-radius: 999px; margin: 6px;
-                 min-width: 32px; min-height: 32px; font-family: "MesloLGM Nerd Font Propo"; font-size: 15pt;
-                 box-shadow: 0 0 0 2px {a(p['base'], 0.55)}, 0 2px 8px rgba(0,0,0,0.4); }}
     .widget .cmd-out {{ font-family: "MesloLGM Nerd Font", monospace; font-size: 9pt; color: {a(p['text'], 0.9)}; }}
 
     /* edit mode: as hotaru-bar-edit */
@@ -1461,6 +1458,46 @@ class WidgetWin(Gtk.Window):
         self.sync_shown()
 
 
+class Grip(Gtk.DrawingArea):
+    """The resize handle in edit mode: a short accent arc following the card's own
+    rounded bottom-right corner, just inside it (no blob over the content)."""
+    SIZE, RADIUS, INSET = 40, 24, 6          # RADIUS: the cards' border-radius
+
+    def __init__(self, rgb):
+        super().__init__(halign=Gtk.Align.END, valign=Gtk.Align.END, tooltip_text="Drag to resize")
+        self.set_size_request(self.SIZE, self.SIZE)
+        self.set_cursor_from_name("se-resize")
+        self.rgb, self.hot = rgb, False
+        self.set_draw_func(self.draw)
+        m = Gtk.EventControllerMotion()
+        m.connect("enter", lambda *_: self.hover(True))
+        m.connect("leave", lambda *_: self.hover(False))
+        self.add_controller(m)
+
+    def hover(self, on):
+        self.hot = on
+        self.queue_draw()
+
+    def draw(self, _area, cr, w, h):
+        c = w - self.RADIUS                      # the corner's centre, as the card draws it
+        r = self.RADIUS - self.INSET
+        tail = 9
+        def path():
+            cr.new_path()
+            cr.move_to(c + r, c - tail)
+            cr.arc(c, c, r, 0, math.pi / 2)
+            cr.line_to(c - tail, c + r)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        path()                                   # a soft dark edge so it reads on any card
+        cr.set_source_rgba(0, 0, 0, 0.35)
+        cr.set_line_width(7 if self.hot else 6)
+        cr.stroke()
+        path()
+        cr.set_source_rgba(*self.rgb, 1.0 if self.hot else 0.9)
+        cr.set_line_width(4.5 if self.hot else 3.5)
+        cr.stroke()
+
+
 class Wiggle(Gtk.Widget):
     """From hotaru-bar-edit (kept in step with it): GTK's CSS parses transform/animation
     but doesn't apply them to widgets, so the rotation is done by hand. Big items rock
@@ -2202,8 +2239,8 @@ class Editor:
                 self.copies.append(inner)
                 x, y = item_xy(sizes, c, r, self.spans[k], screen_width(ew.mon))
                 item = Gtk.Overlay(child=inner)
-                grip = Gtk.Label(label=mdi("resize-bottom-right"), css_classes=["grip"], halign=Gtk.Align.END,
-                                 valign=Gtk.Align.END, tooltip_text="Drag to resize")
+                acc = palette()["ember"]
+                grip = Grip(tuple(int(acc[i:i + 2], 16) / 255 for i in (0, 2, 4)))
                 item.add_overlay(grip)
             elif k in self.entries:
                 inner = item = Icon(self.entries[k], sizes)
