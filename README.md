@@ -25,10 +25,43 @@ lock screen, GTK and Qt apps. Change the wallpaper and everything recolours.
 | ![Settings: Terminal](.github/screenshots/settings-terminal.jpg) | ![Settings: Shortcuts](.github/screenshots/settings-shortcuts.jpg) |
 | ![Hotaru Hello](.github/screenshots/hello.jpg) | |
 
-## Features
+## Theming
 
-- **Palette from the wallpaper** via matugen, or one of four presets. Applied
-  to every app and reloaded live.
+Pick a wallpaper and Hotaru builds a palette from it (matugen / Material You),
+then writes it everywhere and reloads what's running, so nothing needs a restart:
+
+- Hyprland borders, glow and the blur tint
+- bar, notifications, launcher, flyouts, power menu and lock screen
+- GTK 3, GTK 4 / libadwaita and Qt / KDE apps
+- Alacritty, kitty, foot, Ghostty and Konsole, plus the prompt and the fetch logo
+- VS Code, Zen (via Pywalfox) and Discord
+- your RGB lighting (see below)
+
+Nine scheme styles (tonal spot, vibrant, expressive, fidelity, monochrome, …)
+or a fixed preset if you'd rather keep one look.
+
+![App themes in Hotaru Settings](.github/screenshots/settings-apps.jpg)
+
+## Lighting
+
+Hotaru drives your RGB through OpenRGB and keeps it in the theme's colours.
+Change the wallpaper and the new colours sweep across the PC as a wave, from
+the RAM through the mainboard to the graphics card.
+
+- **Presets:** Fireflies, Aurora, Calm, Static, Rainbow, or your own
+- **Effects:** static, breathing, flow, wave, cycle, fireflies, rainbow
+- **Per device:** accent, secondary, tertiary or a custom colour for RAM, GPU,
+  mainboard, keyboard and so on, with a "vivid" boost because LEDs wash out
+  pale colours
+- **Safe by default:** devices on the mainboard's SMBus (RAM, many GPUs) get one
+  steady colour unless you opt in to animations
+
+Everything is set up in Hotaru Settings → Lighting.
+
+![Lighting in Hotaru Settings](.github/screenshots/settings-lighting.jpg)
+
+## More
+
 - **Hotaru Settings** (`Super + I`): palette, glass, wallpaper, bar, dock,
   displays, shortcuts, terminals, power, night light and more in one app.
 - **Glass:** blurred, translucent panels, with an optional liquid-glass edge.
@@ -43,8 +76,7 @@ lock screen, GTK and Qt apps. Change the wallpaper and everything recolours.
 - **Shortcuts** can be changed in Settings; `Super + H` lists them all.
 - **Terminals:** one font, opacity and palette for Alacritty, kitty, foot,
   Ghostty and Konsole.
-- **Dock, desktop icons and widgets**, a palette-drawn icon theme, and RGB
-  lighting through OpenRGB.
+- **Dock, desktop icons and widgets**, and a palette-drawn icon theme.
 - **Screenshots and recording** with a preview card, plus a lock screen, clipboard
   history and a dropdown terminal (`Super + ^`).
 - **Hotaru Update:** repo, AUR, Flatpak and Hotaru updates in one place.
