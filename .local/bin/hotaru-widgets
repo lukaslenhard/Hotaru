@@ -62,29 +62,57 @@ def palette():
 def css(p):
     def a(h, alpha):
         return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
+    acc = p["ember"]
     return f"""
     window {{ background: transparent; }}
     * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif; color: #{p['text']}; }}
-    .card {{ background: {a(p['base'], 0.45)}; border: 1px solid {a(p['text'], 0.08)};
-             border-radius: 22px; padding: 18px 22px; }}
-    .clock {{ font-size: 64pt; font-weight: 300; letter-spacing: -2px; }}
-    .date {{ font-size: 13pt; color: #{p['ember']}; font-weight: 600; }}
-    .month {{ font-weight: 700; color: #{p['ember']}; font-size: 11pt; }}
-    .wd {{ color: #{p['subtext']}; font-size: 9pt; font-weight: 700; }}
-    .day {{ font-size: 10pt; min-width: 30px; min-height: 26px; border-radius: 13px; }}
-    .day.other {{ color: {a(p['subtext'], 0.5)}; }}
-    .day.today {{ background: #{p['ember']}; color: #{p['base']}; font-weight: 700; }}
-    .stat-name {{ color: #{p['subtext']}; font-size: 9.5pt; font-weight: 600; }}
-    .stat-value {{ font-size: 9.5pt; font-weight: 700; }}
-    .glyph {{ font-family: "MesloLGM Nerd Font Propo"; font-size: 12pt; color: #{p['ember']};
-              min-width: 22px; }}
-    levelbar trough {{ background: {a(p['surface'], 0.8)}; border-radius: 3px; min-height: 5px;
+    /* the clock floats on the wallpaper, lit like a firefly */
+    .clock {{ font-size: 76pt; font-weight: 200; letter-spacing: -3px;
+              text-shadow: 0 0 18px {a(acc, 0.45)}, 0 0 42px {a(acc, 0.25)}, 0 2px 6px {a(p['base'], 0.6)}; }}
+    .date {{ font-size: 10.5pt; font-weight: 700; letter-spacing: 3px; color: #{acc};
+             text-shadow: 0 0 12px {a(acc, 0.5)}, 0 1px 4px {a(p['base'], 0.7)}; margin-left: 4px; }}
+    /* glass cards: the compositor blurs behind them */
+    .card {{ background: linear-gradient(160deg, {a(p['text'], 0.07)}, {a(p['base'], 0.30)});
+             border: 1px solid {a(p['text'], 0.10)}; border-radius: 24px; padding: 18px 20px;
+             box-shadow: inset 0 1px {a(p['text'], 0.08)}, 0 10px 30px {a(p['base'], 0.35)}; }}
+    .month {{ font-weight: 700; font-size: 10pt; letter-spacing: 2px; color: #{acc}; }}
+    .year {{ font-size: 10pt; letter-spacing: 2px; color: #{p['subtext']}; }}
+    .wd {{ color: {a(p['subtext'], 0.9)}; font-size: 8pt; font-weight: 700; letter-spacing: 1px; }}
+    .wd.weekend {{ color: {a(p['subtext'], 0.55)}; }}
+    .day {{ font-size: 9.5pt; min-width: 32px; min-height: 28px; border-radius: 14px; }}
+    .day.weekend {{ color: {a(p['text'], 0.6)}; }}
+    .day.other {{ color: {a(p['subtext'], 0.35)}; }}
+    .day.today {{ background: #{acc}; color: #{p['base']}; font-weight: 800;
+                  box-shadow: 0 0 14px {a(acc, 0.6)}, 0 0 4px {a(acc, 0.9)}; }}
+    .stat-name {{ color: {a(p['text'], 0.75)}; font-size: 9pt; font-weight: 600; }}
+    .stat-value {{ font-size: 9pt; font-weight: 700; font-feature-settings: "tnum"; }}
+    .glyph {{ font-family: "MesloLGM Nerd Font Propo"; font-size: 11pt; color: #{acc}; min-width: 20px;
+              text-shadow: 0 0 8px {a(acc, 0.6)}; }}
+    levelbar trough {{ background: {a(p['text'], 0.08)}; border-radius: 2px; min-height: 4px;
                        border: none; padding: 0; }}
-    levelbar block {{ border-radius: 3px; min-height: 5px; border: none; }}
-    levelbar block.filled {{ background: #{p['ember']}; }}
+    levelbar block {{ border-radius: 2px; min-height: 4px; border: none; }}
+    levelbar block.filled {{ background: linear-gradient(90deg, {a(acc, 0.55)}, #{acc});
+                             box-shadow: 0 0 8px {a(acc, 0.55)}; }}
     levelbar block.empty {{ background: transparent; }}
-    levelbar.hot block.filled {{ background: #{p['red']}; }}
+    levelbar.hot block.filled {{ background: #{p['red']}; box-shadow: 0 0 8px {a(p['red'], 0.6)}; }}
     """
+
+
+def has_battery():
+    """A real (laptop) battery; psutil also reports wireless mice and controllers."""
+    return any(Path("/sys/class/power_supply").glob("BAT*"))
+
+
+def main_monitor():
+    """The biggest screen: the widgets belong on the main display, not a side one."""
+    mons = Gdk.Display.get_default().get_monitors()
+    best = None
+    for i in range(mons.get_n_items()):
+        m = mons.get_item(i)
+        g = m.get_geometry()
+        if best is None or g.width * g.height > best[0]:
+            best = (g.width * g.height, m)
+    return best[1] if best else None
 
 
 class Widgets(Gtk.ApplicationWindow):
@@ -96,7 +124,7 @@ class Widgets(Gtk.ApplicationWindow):
         LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
         LS.set_exclusive_zone(self, 0)
         LS.set_anchor(self, LS.Edge.TOP, True)
-        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.set_child(self.box)
         self.cfg = None
         self.stats = {}
@@ -107,7 +135,9 @@ class Widgets(Gtk.ApplicationWindow):
         right = cfg["position"] != "left"
         LS.set_anchor(self, LS.Edge.RIGHT, right)
         LS.set_anchor(self, LS.Edge.LEFT, not right)
-        LS.set_margin(self, LS.Edge.TOP, 70)
+        LS.set_margin(self, LS.Edge.TOP, 64)
+        if (mon := main_monitor()) is not None:
+            LS.set_monitor(self, mon)
         LS.set_margin(self, LS.Edge.RIGHT if right else LS.Edge.LEFT, 36)
         while (c := self.box.get_first_child()) is not None:
             self.box.remove(c)
@@ -115,10 +145,10 @@ class Widgets(Gtk.ApplicationWindow):
         if cfg["clock"]:
             self.l_time = Gtk.Label(css_classes=["clock"], xalign=0)
             self.l_date = Gtk.Label(css_classes=["date"], xalign=0)
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, css_classes=["card"])
-            card.append(self.l_time)
-            card.append(self.l_date)
-            self.box.append(card)
+            clock = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            clock.append(self.l_time)
+            clock.append(self.l_date)
+            self.box.append(clock)
         if cfg["calendar"]:
             self.cal_card = Gtk.Box(css_classes=["card"])
             self.cal_day = None
@@ -126,7 +156,7 @@ class Widgets(Gtk.ApplicationWindow):
         if cfg["system"] and psutil:
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["card"])
             rows = [("cpu", "󰻠", "CPU"), ("mem", "󰍛", "Memory"), ("disk", "󰋊", "Disk")]
-            if psutil.sensors_battery():
+            if has_battery() and psutil.sensors_battery():
                 rows.append(("bat", "󰁹", "Battery"))
             for key, icon, name in rows:
                 value = Gtk.Label(css_classes=["stat-value"], xalign=1)
@@ -140,7 +170,7 @@ class Widgets(Gtk.ApplicationWindow):
                 row.append(bar)
                 card.append(row)
                 self.stats[key] = (value, bar)
-            card.set_size_request(260, -1)
+            card.set_size_request(268, -1)
             self.box.append(card)
         self.set_visible(cfg["enabled"] and any(cfg[k] for k in ("clock", "calendar", "system")))
         self.tick_clock()
@@ -150,7 +180,7 @@ class Widgets(Gtk.ApplicationWindow):
         now = dt.datetime.now()
         if self.cfg["clock"]:
             self.l_time.set_label(now.strftime("%H:%M"))
-            self.l_date.set_label(now.strftime("%A, %-d. %B"))
+            self.l_date.set_label(now.strftime("%A  ·  %-d %B").upper())
         if self.cfg["calendar"] and self.cal_day != now.date():
             self.cal_day = now.date()
             self.build_calendar(now.date())
@@ -160,14 +190,19 @@ class Widgets(Gtk.ApplicationWindow):
         while (c := self.cal_card.get_first_child()) is not None:
             self.cal_card.remove(c)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.append(Gtk.Label(label=today.strftime("%B %Y"), css_classes=["month"], xalign=0))
-        grid = Gtk.Grid(column_spacing=2, row_spacing=2)
+        head = Gtk.Box(spacing=8)
+        head.append(Gtk.Label(label=today.strftime("%B").upper(), css_classes=["month"], xalign=0))
+        head.append(Gtk.Label(label=today.strftime("%Y"), css_classes=["year"], xalign=0))
+        box.append(head)
+        grid = Gtk.Grid(column_spacing=1, row_spacing=1)
         for i, name in enumerate(calendar.day_abbr):
-            grid.attach(Gtk.Label(label=name[:2], css_classes=["wd"]), i, 0, 1, 1)
+            grid.attach(Gtk.Label(label=name[:2].upper(), css_classes=["wd"] + (["weekend"] if i >= 5 else [])),
+                        i, 0, 1, 1)
         cal = calendar.Calendar(firstweekday=0)
         for r, week in enumerate(cal.monthdatescalendar(today.year, today.month), start=1):
             for c, d in enumerate(week):
-                cls = ["day"] + (["today"] if d == today else []) + (["other"] if d.month != today.month else [])
+                cls = (["day"] + (["today"] if d == today else []) + (["weekend"] if c >= 5 else [])
+                       + (["other"] if d.month != today.month else []))
                 grid.attach(Gtk.Label(label=str(d.day), css_classes=cls), c, r, 1, 1)
         box.append(grid)
         self.cal_card.append(box)
@@ -177,7 +212,7 @@ class Widgets(Gtk.ApplicationWindow):
             return True
         vals = {"cpu": psutil.cpu_percent(), "mem": psutil.virtual_memory().percent,
                 "disk": psutil.disk_usage("/").percent}
-        bat = psutil.sensors_battery()
+        bat = psutil.sensors_battery() if "bat" in self.stats else None
         if bat:
             vals["bat"] = bat.percent
         for key, (label, bar) in self.stats.items():
