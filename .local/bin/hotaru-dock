@@ -588,7 +588,11 @@ class Dock(Gtk.Widget):
         bx, by, bw, bh = self.bg
         radius = min(bh / 2, S * 0.36)
         shape = rrect(bx, by, bw, bh, radius)
+        # the shadow stops 3 px short of the surface's edge (the screen's): blurred glass that
+        # touches a layer surface's edge gets a bright seam from the compositor
+        snap.push_clip(Graphene.Rect().init(0, 0, self.get_width(), self.get_height() - 3))
         snap.append_outset_shadow(shape, Gdk.RGBA(red=0, green=0, blue=0, alpha=0.30), 0, 6, 0, 18)
+        snap.pop()
         snap.push_rounded_clip(shape)
         snap.append_color(rgba(p["base"], 0.42), Graphene.Rect().init(bx, by, bw, bh))
         snap.pop()
