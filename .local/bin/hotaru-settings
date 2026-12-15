@@ -3882,6 +3882,14 @@ class HotaruWindow(Adw.ApplicationWindow):
             d.set_selected(have.index(self.term["default"]) if self.term["default"] in have else 0)
             d.connect("notify::selected", lambda w, _: self.term_set("default", have[w.get_selected()]))
             g.add(d)
+            # the dropdown (SUPER + ^) can start a program, e.g. claude; empty = just the shell
+            dd = Adw.EntryRow(title="Dropdown terminal starts (empty: just the shell)",
+                              text=self.term.get("dropdown") or "", show_apply_button=True)
+            dd.set_tooltip_text("A command run when the dropdown terminal opens, e.g. claude or btop. "
+                                "Quitting it leaves you in your shell. Takes effect the next time "
+                                "the dropdown starts.")
+            dd.connect("apply", lambda w: self.term_set("dropdown", w.get_text().strip()))
+            g.add(dd)
             for t in have:
                 r = Adw.ActionRow(title=TERM.TERMINALS[t][0], subtitle=self.TERM_NOTES.get(t, ""))
                 r.add_prefix(Gtk.Image(icon_name="utilities-terminal-symbolic"))
