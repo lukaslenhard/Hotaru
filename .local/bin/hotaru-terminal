@@ -2,6 +2,7 @@
 """hotaru-terminal 蛍: one set of terminal settings for every terminal you have.
 
     hotaru-terminal open [--class C] [--title T] [-e CMD ...]   open the default terminal
+                                     (--class hotaru-dropdown without -e: runs "dropdown" from the settings)
     hotaru-terminal apply [--colors]     write settings (+ palette) into every installed terminal
     hotaru-terminal list                 installed terminals as JSON
 
@@ -36,7 +37,8 @@ TERMINALS = {
 
 DEFAULTS = {"default": None, "font": "monospace", "size": 10.0, "weight": "bold",
             "opacity": 0.85, "padding": 12, "cursor": "block", "blink": False,
-            "scrollback": 10000, "palette": True}
+            "scrollback": 10000, "palette": True,
+            "dropdown": ""}   # command the dropdown terminal starts with (e.g. "claude"); "" = shell
 CURSORS = ("block", "beam", "underline")
 
 
@@ -318,6 +320,23 @@ def command(term, cls=None, title=None, cmd=None):
     return [term] + (["-e"] + cmd if cmd else [])
 
 
+DROPDOWN_CLASS = "hotaru-dropdown"
+
+
+def dropdown_command(st):
+    """The dropdown's start command, run inside the login shell: its PATH and config
+    apply (Hyprland's environment has no ~/.local/bin), and quitting the program
+    leaves a shell instead of closing the dropdown."""
+    prog = (st.get("dropdown") or "").strip()
+    if not prog:
+        return []
+    import pwd
+    shell = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
+    if Path(shell).name == "fish":
+        return [shell, "-C", prog]                     # interactive fish that runs prog first
+    return [shell, "-ic", f"{prog}; exec {shell}"]
+
+
 def open_terminal(argv):
     cls = title = None
     cmd = []
@@ -334,6 +353,8 @@ def open_terminal(argv):
         else:
             i += 1
     st = settings()
+    if cls == DROPDOWN_CLASS and not cmd:
+        cmd = dropdown_command(st)
     term = st["default"]
     if cls and term and not TERMINALS[term][3]:
         # window rules (dropdown, update window) need a class: use one that can set it
