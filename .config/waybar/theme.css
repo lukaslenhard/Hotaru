@@ -1,5 +1,5 @@
 /* Glass strip (full width): written by hotaru-bar (Hotaru Settings > Bar) */
-window#waybar { background: alpha(@base, 0.55); background-clip: padding-box; border-top: 1px solid transparent; border-bottom: 1px solid transparent; box-shadow: inset 0 -1px alpha(@text, 0.08); }
+window#waybar { background: alpha(@base, 0.55); background-clip: padding-box; border-bottom: 1px solid transparent; box-shadow: inset 0 -1px alpha(@text, 0.08); }
 #custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, #tray, #custom-notifications, #custom-power { background: transparent; border-color: transparent; }
 #custom-launcher, #workspaces, #window, #clock, #mpris, #sensors, #system, #tray, #custom-notifications, #custom-power { padding: 0 10px; }
 #sensors, #system { padding: 0; }
