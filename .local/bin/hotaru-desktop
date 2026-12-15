@@ -1582,6 +1582,17 @@ def item_xy(sizes, c, r, span, width=None):
     return x, y
 
 
+def dock_height(connector):
+    """How much of the bottom of a screen the dock's surface takes (0: no dock there)."""
+    try:
+        layers = json.loads(subprocess.run(["hyprctl", "layers", "-j"], capture_output=True, text=True,
+                                           timeout=2).stdout)
+        return max((l["h"] for lv in layers.get(connector, {}).get("levels", {}).values() for l in lv
+                    if l.get("namespace") == "hotaru-dock"), default=0)
+    except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
+        return 0
+
+
 def screen_width(mon):
     try:
         return mon.get_geometry().width
@@ -2141,6 +2152,8 @@ class EditWin(Gtk.Window):
         root.set_child(Gtk.Box(hexpand=True, vexpand=True))
         root.add_overlay(self.fixed)
         self.card = editor.card() if home else None
+        if self.card:                             # above the dock, not on it
+            self.card.set_margin_bottom(max(60, dock_height(self.screen) + 16))
         if self.card:
             root.add_overlay(self.card)
         self.set_child(root)
