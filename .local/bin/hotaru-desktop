@@ -91,6 +91,7 @@ DEFAULTS = {"enabled": True, "icons": True, "widgets": True, "screens": [], "siz
 SIZES = {"small": (40, 84, 84), "medium": (56, 100, 104), "large": (72, 120, 128)}
 PAD = 14                      # space between the screen edge and the grid
 GAP = 6                       # around a widget inside its cells: 12 px between neighbours
+EDGE = 3                      # clear pixels between a card and the edge of its layer surface
 SIZES_FILE = STATE_DIR / "desktop-sizes.json"   # widget key -> [cols, rows] it covers
 # A widget covers whole cells, so every size steps by the same cell width and height.
 # Per kind, in pixels: the size it starts at (None: what its content wants) and the
@@ -175,8 +176,9 @@ def css(p):
              border-radius: 6px; }}
     .rename {{ padding: 6px; }}
 
-    /* widgets (layer hotaru-widgets is blurred with ignore_alpha 0.10: no outer
-       box-shadows and no text-shadow above ~10% alpha, the blur smears them into boxes) */
+    /* widgets: the cards' layer (hotaru-widgets) is blurred wherever alpha > 0.01, so
+       nothing may be drawn outside a card (no outer box-shadows or glows: the blur
+       would make boxes of them); the clock has no card and its own unblurred layer */
     .widget, .widget * {{ font-family: "Noto Sans", "MesloLGM Nerd Font Propo", sans-serif;
                           color: #{p['text']}; }}
     .widget .clock {{ font-size: 76pt; font-weight: 200; letter-spacing: -3px;
@@ -186,7 +188,6 @@ def css(p):
     /* opacity stays above the layer blur's 10% cutoff everywhere: a gradient that crosses it
        switches the blur on halfway and draws a hard diagonal through the card */
     .widget.card {{ background-color: {a(p['base'], 0.24)};
-                   background-image: linear-gradient(160deg, {a(p['text'], 0.06)}, transparent 70%);
              border: 1px solid {a(p['text'], 0.10)}; border-radius: 24px; padding: 18px 20px;
              box-shadow: inset 0 1px {a(p['text'], 0.08)}; }}
     .widget .month {{ font-weight: 700; font-size: 10pt; letter-spacing: 2px; color: #{acc}; }}
@@ -521,6 +522,8 @@ def has_battery():
 
 
 class Clock(Gtk.Box):
+    GLASS = False        # no card: its own layer namespace, not blurred
+
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["widget"])
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER,
@@ -1408,13 +1411,19 @@ class WidgetWin(Gtk.Window):
         super().__init__(application=app, decorated=False, css_classes=["widgetwin"])
         LS.init_for_window(self)
         LS.set_layer(self, LS.Layer.BOTTOM)
-        LS.set_namespace(self, "hotaru-widgets")
+        # cards: glass, blurred right up to their antialiased edge (ignore_alpha 0.01);
+        # the clock has no card, only a glow the blur would smear: not blurred
+        LS.set_namespace(self, "hotaru-widgets" if getattr(content, "GLASS", True) else "hotaru-widgets-bare")
         LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
         LS.set_exclusive_zone(self, 0)               # same origin as the desktop's grid
         LS.set_anchor(self, LS.Edge.TOP, True)
         LS.set_anchor(self, LS.Edge.LEFT, True)
         self.key, self.mon, self.placed = key, None, False
         self.content = content
+        # a card never touches its surface's edge: the compositor's blur draws a seam there
+        self.inset = EDGE if getattr(content, "GLASS", True) else 0
+        for side in ("top", "bottom", "start", "end"):
+            getattr(content, f"set_margin_{side}")(self.inset)
         self.set_child(content)
         if not getattr(content, "INTERACTIVE", False):
             self.connect("realize", lambda w: w.get_surface().set_input_region(cairo.Region()))
@@ -1447,8 +1456,8 @@ class WidgetWin(Gtk.Window):
             self.content.fit(*px)
 
     def put(self, mon, x, y):
-        LS.set_margin(self, LS.Edge.LEFT, int(x))
-        LS.set_margin(self, LS.Edge.TOP, int(y))
+        LS.set_margin(self, LS.Edge.LEFT, int(x) - self.inset)
+        LS.set_margin(self, LS.Edge.TOP, int(y) - self.inset)
         if mon is not self.mon:
             if self.get_visible():
                 self.set_visible(False)              # a layer surface moves monitor on remap
