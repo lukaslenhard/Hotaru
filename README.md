@@ -12,6 +12,8 @@ Hotaru is my CachyOS setup: Hyprland, a set of small tools I wrote to tie it
 together, and one palette shared by the bar, launcher, notifications, terminal,
 lock screen, GTK and Qt apps. Change the wallpaper and everything recolours.
 
+![The same desktop on four wallpapers](.github/screenshots/colours.jpg)
+
 ## Screenshots
 
 | | |
